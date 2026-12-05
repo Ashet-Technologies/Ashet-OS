@@ -566,7 +566,7 @@ const generic_rv32: std.Target.Query = .{
         .i, // integer
         .m, // multiplication
         .c, // compressed
-        .a, // atomic
+        .a, // TODO: Should be dropped once https://codeberg.org/ziglang/zig/issues/37899 is resolved.
         .zbb, // bit instructions
         .zicsr, // control registers
         // .reserve_x4, // Don't allow LLVM to use the "tp" register. We want that for our own purposes
@@ -581,6 +581,7 @@ const baseline_rv32: std.Target.Query = .{
         .i, // integer
         .m, // multiplication
         .c, // compressed
+        .a, // TODO: Should be dropped once https://codeberg.org/ziglang/zig/issues/37899 is resolved.
         // .zbb, // bit instructions
         // .zicsr, // control registers
         // .reserve_x4, // Don't allow LLVM to use the "tp" register. We want that for our own purposes
