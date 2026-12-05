@@ -157,6 +157,7 @@ comptime {
     // as we know that these won't overlap with linmem anyways:
     asm (
         \\
+        \\.align 4096
         \\.global __kernel_stack_start
         \\.global __kernel_stack_end
         \\__kernel_stack_start:

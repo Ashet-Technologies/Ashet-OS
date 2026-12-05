@@ -23,6 +23,7 @@ build-kernel:
     {{zig}} build {{default_params}} -Dmachine=arm-ashet-vhc
     {{zig}} build {{default_params}} -Dmachine=arm-qemu-virt
     {{zig}} build {{default_params}} -Dmachine=rv32-qemu-virt
+    {{zig}} build {{default_params}} -Dmachine=rv32-ashet-base
     {{zig}} build {{default_params}} -Dmachine=x86-pc-generic
     {{zig}} build {{default_params}} -Dmachine=x86-hosted-linux
     {{zig}} build {{default_params}} -Dmachine=x86-hosted-windows
@@ -39,7 +40,7 @@ abi-test:
 debug-filter:
     echo "building..."
     {{zig}} build install test
-    
+
     echo "testing..."
     ./zig-out/bin/debug-filter --elf main=../../../zig-out/bin/sermon echo 'main:0x0106da60'
     ./zig-out/bin/debug-filter --elf main=../../../zig-out/bin/sermon echo 'main:0x01071a90'

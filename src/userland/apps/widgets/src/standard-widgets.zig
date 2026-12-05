@@ -183,7 +183,8 @@ fn WidgetWrapper(comptime WidgetImpl: type) type {
                 },
 
                 else => {
-                    if (@hasDecl(WidgetImpl, "handle_event")) {
+                    const _handle_event = WidgetImpl.handle_event;
+                    if (@TypeOf(_handle_event) != void) {
                         wrapper.impl.handle_event(event.*) catch |err| {
                             std.log.err("failed to handle event {} for {s}: {s}", .{ event.event_type, @typeName(WidgetImpl), @errorName(err) });
                         };
@@ -229,6 +230,8 @@ pub const Label = struct {
         label.text.deinit(ashet.process.mem.allocator());
         label.* = undefined;
     }
+
+    pub const handle_event = {};
 
     pub fn paint(label: *Label, cq: *CommandQueue, size: Size) !void {
         try cq.clear(theme.window_active.background);
