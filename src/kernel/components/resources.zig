@@ -557,6 +557,9 @@ pub fn Destructor(comptime Resource: type, comptime destroyFn: fn (*Resource) vo
             std.debug.assert(res.system_resource.owners.len == 0);
             destroyFn(res);
         }
+
+        // Regular destructor has no notification:
+        const notify_destroy: ?fn (*Resource) void = null;
     };
     std.debug.assert(@sizeOf(T) == 0);
     return T;
@@ -573,7 +576,7 @@ pub fn DestructorWithNotification(comptime Resource: type, comptime destroyFn: f
         }
 
         /// Actually destructs the resource
-        fn destructor(res: *Resource) void {
+        pub fn destructor(res: *Resource) void {
             // assert we don't have a bug somewhere:
             std.debug.assert(res.system_resource.owners.len == 0);
             destroyFn(res);
@@ -581,9 +584,11 @@ pub fn DestructorWithNotification(comptime Resource: type, comptime destroyFn: f
 
         /// Notifies the resource that it's going to be destroyed
         /// immediatly.
-        fn notify_destroy(res: *Resource) void {
+        fn notify_destroy_fn(res: *Resource) void {
             notifyFn(res);
         }
+
+        const notify_destroy: ?fn (*Resource) void = notify_destroy_fn;
     };
     std.debug.assert(@sizeOf(T) == 0);
     return T;
@@ -729,9 +734,9 @@ pub fn destroy(resource: *SystemResource) void {
         inline else => |type_id| {
             const Resource = ashet.resources.InstanceType(type_id);
 
-            if (@hasDecl(Resource.Destructor, "notify_destroy")) {
+            if (Resource.Destructor.notify_destroy) |notify_destroy| {
                 const instance = resource.cast(Resource) catch unreachable;
-                Resource.Destructor.notify_destroy(instance);
+                notify_destroy(instance);
             }
         },
     }

@@ -566,6 +566,7 @@ const generic_rv32: std.Target.Query = .{
         .i, // integer
         .m, // multiplication
         .c, // compressed
+        .a, // atomic
         .zbb, // bit instructions
         .zicsr, // control registers
         // .reserve_x4, // Don't allow LLVM to use the "tp" register. We want that for our own purposes

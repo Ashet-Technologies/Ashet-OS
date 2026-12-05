@@ -610,7 +610,7 @@ pub const Window = struct {
 
         if (window.event_queue.full()) {
             const old = window.event_queue.pull().?;
-            const intval = @intFromEnum(old.event_type);
+            const intval = @backingInt(old.event_type);
 
             logger.warn("window event queue is full, dropping event {!} ({})", .{
                 (std.enums.fromInt(ashet.abi.WindowEvent.Type, intval) orelse error.InvalidEnumTag),
