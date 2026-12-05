@@ -42,17 +42,17 @@ pub fn reset() !void {
     hw_alloc.uart.propeller2.read_blocking(&buffer, .init_relative(rp2350.time.get_time_since_boot(), .from_ms(1))) catch {};
 
     var read_buffer: [1]u8 = undefined;
-    var uart_reader = hw_alloc.uart.propeller2.reader(.init_relative(rp2350.time.get_time_since_boot(), .from_ms(150)), &read_buffer);
+    var uart_reader = hw_alloc.uart.propeller2.reader(.{ .deadline = .init_relative(rp2350.time.get_time_since_boot(), .from_ms(150)) }, &read_buffer);
     const reader = &uart_reader.interface;
 
-    try hw_alloc.uart.propeller2.write_blocking("> Prop_Chk 0 0 0 0\r", .no_deadline);
+    _ = try hw_alloc.uart.propeller2.write_blocking("> Prop_Chk 0 0 0 0\r", .no_deadline);
 
     // Skip over "\r\n" reply from P2
-    _ = reader.discardDelimiterInclusive('\n') catch |err| return uart_reader.err orelse err;
+    _ = reader.discardDelimiterInclusive('\n') catch |err| return err;
 
     var fbs: std.Io.Writer = .fixed(&buffer);
 
-    _ = reader.streamDelimiter(&fbs, '\n') catch |err| return uart_reader.err orelse err;
+    _ = reader.streamDelimiter(&fbs, '\n') catch |err| return err;
     reader.toss(1);
 
     logger.info("received \"{f}\" from P2", .{std.zig.fmtString(fbs.buffered())});
@@ -73,7 +73,7 @@ pub fn clock_init() !void {
 }
 
 pub fn launch(buffer: []const u8) !void {
-    try hw_alloc.uart.propeller2.write_blocking("> Prop_Txt 0 0 0 0 ", .no_deadline);
+    _ = try hw_alloc.uart.propeller2.write_blocking("> Prop_Txt 0 0 0 0 ", .no_deadline);
     {
         var write_buffer: [ChunkingWriter.chunk_size]u8 = undefined;
         var chunk_writer: ChunkingWriter = .init(hw_alloc.uart.propeller2, &write_buffer);
@@ -86,7 +86,7 @@ pub fn launch(buffer: []const u8) !void {
         try chunk_writer.writer.flush();
     }
 
-    try hw_alloc.uart.propeller2.write_blocking(" ?\r", .no_deadline);
+    _ = try hw_alloc.uart.propeller2.write_blocking(" ?\r", .no_deadline);
 
     logger.info("await response...", .{});
     const response = try read_word_timeout(hw_alloc.uart.propeller2, rp2350.time.deadline_in_ms(150));

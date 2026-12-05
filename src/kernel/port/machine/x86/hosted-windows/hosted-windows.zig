@@ -4,7 +4,6 @@
 
 const std = @import("std");
 const ashet = @import("../../../../main.zig");
-const network = @import("network");
 const args_parser = @import("args");
 const logger = std.log.scoped(.@"hosted-windows");
 const hosted = @import("../../../hosted/initialize.zig");

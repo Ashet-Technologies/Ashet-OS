@@ -56,35 +56,37 @@ pub fn build(b: *std.Build) void {
     const turtlefont_dep = b.dependency("turtlefont", .{});
     const ashex_dep = b.dependency("ashex", .{});
     const xcvt_dep = b.dependency("xcvt", .{});
-    const shimizu_dep = b.dependency("shimizu", .{});
-    const wayland_dep = b.dependency("wayland", .{});
-    const wayland_protocols_dep = b.dependency("wayland-protocols", .{});
 
-    const wayland_unstable_dir = shimizu_build.generateProtocolZig(shimizu_dep.builder, shimizu_dep.artifact("shimizu-scanner"), .{
-        .output_directory_name = "wayland-unstable",
-        .source_files = &.{
-            wayland_protocols_dep.path("unstable/xdg-decoration/xdg-decoration-unstable-v1.xml"),
-        },
-        .interface_versions = &.{
-            .{ .interface = "zxdg_decoration_manager_v1", .version = 1 },
-        },
-        .imports = &.{
-            .{ .file = wayland_dep.path("protocol/wayland.xml"), .import_string = "@import(\"core\")" },
-            .{ .file = wayland_protocols_dep.path("stable/xdg-shell/xdg-shell.xml"), .import_string = "@import(\"wayland-protocols\").xdg_shell" },
-        },
-    });
-    const wayland_unstable_module = b.addModule("wayland-unstable", .{
-        .root_source_file = wayland_unstable_dir.output_directory.?.path(b, "root.zig"),
-        .target = kernel_target,
-        .optimize = optimize,
-        .imports = &.{
-            .{ .name = "wire", .module = shimizu_dep.module("wire") },
-            .{ .name = "core", .module = shimizu_dep.module("core") },
-            .{ .name = "wayland-protocols", .module = shimizu_dep.module("wayland-protocols") },
-        },
-    });
+    // const shimizu_dep = b.dependency("shimizu", .{});
+    // const wayland_dep = b.dependency("wayland", .{});
+    // const wayland_protocols_dep = b.dependency("wayland-protocols", .{});
 
-    const zigx_dep = b.dependency("zigx", .{});
+    // const wayland_unstable_dir = shimizu_build.generateProtocolZig(shimizu_dep.builder, shimizu_dep.artifact("shimizu-scanner"), .{
+    //     .output_directory_name = "wayland-unstable",
+    //     .source_files = &.{
+    //         wayland_protocols_dep.path("unstable/xdg-decoration/xdg-decoration-unstable-v1.xml"),
+    //     },
+    //     .interface_versions = &.{
+    //         .{ .interface = "zxdg_decoration_manager_v1", .version = 1 },
+    //     },
+    //     .imports = &.{
+    //         .{ .file = wayland_dep.path("protocol/wayland.xml"), .import_string = "@import(\"core\")" },
+    //         .{ .file = wayland_protocols_dep.path("stable/xdg-shell/xdg-shell.xml"), .import_string = "@import(\"wayland-protocols\").xdg_shell" },
+    //     },
+    // });
+    // const wayland_unstable_module = b.addModule("wayland-unstable", .{
+    //     .root_source_file = wayland_unstable_dir.output_directory.?.path(b, "root.zig"),
+    //     .target = kernel_target,
+    //     .optimize = optimize,
+    //     .imports = &.{
+    //         .{ .name = "wire", .module = shimizu_dep.module("wire") },
+    //         .{ .name = "core", .module = shimizu_dep.module("core") },
+    //         .{ .name = "wayland-protocols", .module = shimizu_dep.module("wayland-protocols") },
+    //     },
+    // });
+
+    // const zigx_dep = b.dependency("zigx", .{});
+
     const expcard_dep = b.dependency("expcard", .{});
 
     // Modules:
@@ -106,9 +108,9 @@ pub fn build(b: *std.Build) void {
     const turtlefont_mod = turtlefont_dep.module("turtlefont");
     const ashex_mod = ashex_dep.module("ashex");
     const xcvt_mod = xcvt_dep.module("cvt");
-    const shimizu_mod = shimizu_dep.module("shimizu");
-    const wayland_protocols_mod = shimizu_dep.module("wayland-protocols");
-    const zig_mod = zigx_dep.module("x11");
+    // const shimizu_mod = shimizu_dep.module("shimizu");
+    // const wayland_protocols_mod = shimizu_dep.module("wayland-protocols");
+    // const zig_mod = zigx_dep.module("x11");
     const expcard_mod = expcard_dep.module("expcard");
 
     // Build:
@@ -164,11 +166,6 @@ pub fn build(b: *std.Build) void {
             .{ .name = "ashex", .module = ashex_mod },
             .{ .name = "cvt", .module = xcvt_mod },
             .{ .name = "expcard", .module = expcard_mod },
-
-            // only required on hosted instances:
-            .{ .name = "network", .module = network_mod },
-            .{ .name = "x11", .module = zig_mod },
-            // .{ .name = "sdl", .module = options.modules.sd
 
             // data
             .{ .name = "splashscreen-256x128.raw", .module = b.createModule(.{ .root_source_file = bootsplash_path }) },
@@ -234,10 +231,12 @@ pub fn build(b: *std.Build) void {
 
         kernel_mod.addImport("rp2350", rp2350_mod);
 
-        const hal_dep = b.dependency("rp2xxx-hal", .{});
+        // const hal_dep = b.dependency("rp2xxx-hal", .{});
+
+        const hal_dep = b.dependency("mz_port_raspberrypi_rp2xxx", .{});
 
         const hal_mod = b.createModule(.{
-            .root_source_file = hal_dep.path("hal.zig"),
+            .root_source_file = hal_dep.path("src/hal.zig"),
             .imports = &.{
                 .{ .name = "microzig", .module = microzig_shim_mod },
                 .{ .name = "bounded-array", .module = microzig_shim_mod },
@@ -245,13 +244,13 @@ pub fn build(b: *std.Build) void {
             },
         });
 
-        var pio_test_c: @import("translate_c").Translator = .init(b.dependency("translate_c", .{}), .{
-            .c_source_file = hal_dep.path("hal/pio/assembler/comparison_tests.h"),
-            .target = kernel_target,
-            .optimize = .debug,
-        });
-        pio_test_c.addIncludePath(hal_dep.path("hal/pio/assembler"));
-        hal_mod.addImport("pio-test-c", pio_test_c.mod);
+        // var pio_test_c: @import("translate_c").Translator = .init(b.dependency("translate_c", .{}), .{
+        //     .c_source_file = hal_dep.path("hal/pio/assembler/comparison_tests.h"),
+        //     .target = kernel_target,
+        //     .optimize = .debug,
+        // });
+        // pio_test_c.addIncludePath(hal_dep.path("hal/pio/assembler"));
+        // hal_mod.addImport("pio-test-c", pio_test_c.mod);
 
         microzig_shim_mod.addImport("rp2350-chip", rp2350_mod);
         microzig_shim_mod.addImport("rp2350-hal", hal_mod);
@@ -319,9 +318,18 @@ pub fn build(b: *std.Build) void {
         //     .search_strategy = .mode_first,
         // });
 
-        kernel_mod.addImport("shimizu", shimizu_mod);
-        kernel_mod.addImport("wayland-protocols", wayland_protocols_mod);
-        kernel_mod.addImport("wayland-unstable", wayland_unstable_module);
+        // only required on hosted instances:
+        kernel_mod.addImport("network", network_mod);
+
+        // TODO(0.17-1): Add back X11 support:
+        // kernel_mod.addImport("x11", zig_mod);
+
+        // .{ .name = "sdl", .module = options.modules.sd
+
+        // TODO(0.17-1): Add back wayland support:
+        // kernel_mod.addImport("shimizu", shimizu_mod);
+        // kernel_mod.addImport("wayland-protocols", wayland_protocols_mod);
+        // kernel_mod.addImport("wayland-unstable", wayland_unstable_module);
 
         kernel_exe.linkage = .static;
         kernel_exe.root_module.link_libc = true;

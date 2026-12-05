@@ -73,7 +73,7 @@ pub fn initialize(comptime video_drivers: std.StaticStringMap(VideoDriverCtor)) 
             @compileError("duplicate video driver key: " ++ dri);
     };
 
-    try network.init(io());
+    try network.init();
 
     if (sdl_enabled) {
         if (sdl.SDL_Init(sdl.SDL_INIT_EVERYTHING) < 0) {

@@ -258,18 +258,18 @@ const Instance = struct {
         });
 
         var dir = fatfs.Dir.open(full_path.str()) catch |err| switch (err) {
-            error.DiskErr => return error.DiskError,
-            error.IntErr => @panic("unexpected error IntErr"),
-            error.InvalidDrive => @panic("unexpected error InvalidDrive"),
-            error.InvalidName => @panic("unexpected error InvalidName"),
-            error.InvalidObject => @panic("unexpected error InvalidObject"),
-            error.NoFilesystem => return error.FileNotFound,
-            error.NoPath => return error.FileNotFound,
-            error.NotEnabled => @panic("unexpected error NotEnabled"),
-            error.NotReady => @panic("unexpected error NotReady"),
-            error.OutOfMemory => return error.SystemResources,
-            error.Timeout => return error.DiskError,
-            error.TooManyOpenFiles => return error.SystemResources,
+            error.FR_DISK_ERR => return error.DiskError,
+            error.FR_INT_ERR => @panic("unexpected error IntErr"),
+            error.FR_INVALID_DRIVE => @panic("unexpected error InvalidDrive"),
+            error.FR_INVALID_NAME => @panic("unexpected error InvalidName"),
+            error.FR_INVALID_OBJECT => @panic("unexpected error InvalidObject"),
+            error.FR_NO_FILESYSTEM => return error.FileNotFound,
+            error.FR_NO_PATH => return error.FileNotFound,
+            error.FR_NOT_ENABLED => @panic("unexpected error NotEnabled"),
+            error.FR_NOT_READY => @panic("unexpected error NotReady"),
+            error.FR_NOT_ENOUGH_CORE => return error.SystemResources,
+            error.FR_TIMEOUT => return error.DiskError,
+            error.FR_TOO_MANY_OPEN_FILES => return error.SystemResources,
         };
         errdefer dir.close();
 
@@ -319,28 +319,28 @@ const Instance = struct {
         };
 
         const file = fatfs.File.open(full_path.str(), open_flags) catch |err| switch (err) {
-            error.DiskErr => return error.DiskError,
-            error.IntErr => return error.DiskError,
-            error.Timeout => return error.DiskError,
+            error.FR_DISK_ERR => return error.DiskError,
+            error.FR_INT_ERR => return error.DiskError,
+            error.FR_TIMEOUT => return error.DiskError,
 
-            error.NoFilesystem => return error.FileNotFound,
-            error.NoPath => return error.FileNotFound,
-            error.NoFile => return error.FileNotFound,
+            error.FR_NO_FILESYSTEM => return error.FileNotFound,
+            error.FR_NO_PATH => return error.FileNotFound,
+            error.FR_NO_FILE => return error.FileNotFound,
 
-            error.OutOfMemory => return error.SystemResources,
-            error.TooManyOpenFiles => return error.SystemResources,
+            error.FR_NOT_ENOUGH_CORE => return error.SystemResources,
+            error.FR_TOO_MANY_OPEN_FILES => return error.SystemResources,
 
-            error.Exist => return error.FileAlreadyExists,
+            error.FR_EXIST => return error.FileAlreadyExists,
 
-            error.WriteProtected => return error.WriteProtected,
+            error.FR_WRITE_PROTECTED => return error.WriteProtected,
 
-            error.Denied => @panic("unexpected error.Denied"),
-            error.InvalidDrive => @panic("unexpected error.InvalidDrive"),
-            error.InvalidName => @panic("unexpected error.InvalidName"),
-            error.InvalidObject => @panic("unexpected error.InvalidObject"),
-            error.Locked => @panic("unexpected error.Locked"),
-            error.NotEnabled => @panic("unexpected error.NotEnabled"),
-            error.NotReady => @panic("unexpected error.NotReady"),
+            error.FR_DENIED => @panic("unexpected error.Denied"),
+            error.FR_INVALID_DRIVE => @panic("unexpected error.InvalidDrive"),
+            error.FR_INVALID_NAME => @panic("unexpected error.InvalidName"),
+            error.FR_INVALID_OBJECT => @panic("unexpected error.InvalidObject"),
+            error.FR_LOCKED => @panic("unexpected error.Locked"),
+            error.FR_NOT_ENABLED => @panic("unexpected error.NotEnabled"),
+            error.FR_NOT_READY => @panic("unexpected error.NotReady"),
         };
         errdefer dir.close();
 
@@ -366,14 +366,14 @@ const Instance = struct {
         const file = try instance.file_handles.resolve(file_handle);
 
         file.file.seekTo(std.math.cast(u32, offset) orelse return 0) catch |err| switch (err) {
-            error.DiskErr, error.IntErr, error.Timeout => return error.DiskError,
-            error.InvalidObject => @panic("unexpected error.InvalidObject"),
+            error.FR_DISK_ERR, error.FR_INT_ERR, error.FR_TIMEOUT => return error.DiskError,
+            error.FR_INVALID_OBJECT => @panic("unexpected error.InvalidObject"),
         };
 
         return file.file.read(buffer) catch |err| switch (err) {
-            error.DiskErr, error.IntErr, error.Timeout => return error.DiskError,
-            error.InvalidObject => @panic("unexpected error.InvalidObject"),
-            error.Denied => @panic("unexpected error.Denied"),
+            error.FR_DISK_ERR, error.FR_INT_ERR, error.FR_TIMEOUT => return error.DiskError,
+            error.FR_INVALID_OBJECT => @panic("unexpected error.InvalidObject"),
+            error.FR_DENIED => @panic("unexpected error.Denied"),
             error.Overflow => return error.SystemResources,
         };
     }
@@ -411,18 +411,18 @@ const Instance = struct {
         const dir: *Directory = instance.dir_handles.resolve(directory_handle) catch @panic("invalid handle passed");
 
         var child_dir = fatfs.Dir.open(dir.full_path.str()) catch |err| switch (err) {
-            error.DiskErr => return error.DiskError,
-            error.IntErr => return error.DiskError,
-            error.InvalidDrive => @panic("unexpected error: InvalidDrive"),
-            error.InvalidName => @panic("unexpected error: InvalidName"),
-            error.InvalidObject => @panic("unexpected error: InvalidObject"),
-            error.NoFilesystem => @panic("unexpected error: NoFilesystem"),
-            error.NoPath => @panic("unexpected error: NoPath"),
-            error.NotEnabled => @panic("unexpected error: NotEnabled"),
-            error.OutOfMemory => @panic("unexpected error: NotEnoughCore"),
-            error.NotReady => @panic("unexpected error: NotReady"),
-            error.Timeout => @panic("unexpected error: Timeout"),
-            error.TooManyOpenFiles => return error.SystemResources,
+            error.FR_DISK_ERR => return error.DiskError,
+            error.FR_INT_ERR => return error.DiskError,
+            error.FR_INVALID_DRIVE => @panic("unexpected error: InvalidDrive"),
+            error.FR_INVALID_NAME => @panic("unexpected error: InvalidName"),
+            error.FR_INVALID_OBJECT => @panic("unexpected error: InvalidObject"),
+            error.FR_NO_FILESYSTEM => @panic("unexpected error: NoFilesystem"),
+            error.FR_NO_PATH => @panic("unexpected error: NoPath"),
+            error.FR_NOT_ENABLED => @panic("unexpected error: NotEnabled"),
+            error.FR_NOT_ENOUGH_CORE => @panic("unexpected error: NotEnoughCore"),
+            error.FR_NOT_READY => @panic("unexpected error: NotReady"),
+            error.FR_TIMEOUT => @panic("unexpected error: Timeout"),
+            error.FR_TOO_MANY_OPEN_FILES => return error.SystemResources,
         };
         errdefer child_dir.close();
 
@@ -522,11 +522,11 @@ const Enumerator = struct {
         const enumerator = getPtr(inst);
 
         enumerator.directory.rewind() catch |err| return switch (err) {
-            error.DiskErr => return error.DiskError,
-            error.IntErr => @panic("unexpected error IntErr"),
-            error.InvalidObject => @panic("unexpected error InvalidObject"),
-            error.OutOfMemory => @panic("unexpected error OutOfMemory"),
-            error.Timeout => @panic("unexpected error Timeout"),
+            error.FR_DISK_ERR => return error.DiskError,
+            error.FR_INT_ERR => @panic("unexpected error IntErr"),
+            error.FR_INVALID_OBJECT => @panic("unexpected error InvalidObject"),
+            error.FR_NOT_ENOUGH_CORE => @panic("unexpected error OutOfMemory"),
+            error.FR_TIMEOUT => @panic("unexpected error Timeout"),
         };
     }
 
@@ -534,11 +534,11 @@ const Enumerator = struct {
         const enumerator = getPtr(inst);
 
         const next_or_null = enumerator.directory.next() catch |err| return switch (err) {
-            error.DiskErr => return error.DiskError,
-            error.IntErr => @panic("unexpected error IntErr"),
-            error.InvalidObject => @panic("unexpected error InvalidObject"),
-            error.OutOfMemory => @panic("unexpected error OutOfMemory"),
-            error.Timeout => @panic("unexpected error Timeout"),
+            error.FR_DISK_ERR => return error.DiskError,
+            error.FR_INT_ERR => @panic("unexpected error IntErr"),
+            error.FR_INVALID_OBJECT => @panic("unexpected error InvalidObject"),
+            error.FR_NOT_ENOUGH_CORE => @panic("unexpected error OutOfMemory"),
+            error.FR_TIMEOUT => @panic("unexpected error Timeout"),
         };
 
         if (next_or_null) |info| {
