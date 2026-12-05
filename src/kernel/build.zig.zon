@@ -71,10 +71,6 @@
             .hash = "args-0.0.0-CiLiqmHiAABlN6icC9sZHdp8HVplOXDxuUNz2VUY_K2X",
         },
 
-        .network = .{
-            .url = "git+https://github.com/der-teufel-programming/zig-network.git?ref=0.17.x#c250207e8628b6359ec8323e2c0798783dad5b2c",
-            .hash = "network-0.1.0-Pm-AgqkxAQAevf1WODMddh9JehXYNK4a4qAV2NPToHnl",
-        },
         .vnc = .{
             .url = "git+https://github.com/ikskuh/zvnc.git#7ab7162b4728efe29b065f4bc36d8b13cef01427",
             .hash = "zvnc-0.0.0-imcThWqPAAAVOSbuaKGdVIlKGtL4HQlnM4OjAmeP1EYl",

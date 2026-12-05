@@ -13,7 +13,6 @@ const args_parser = @import("args");
 const VNC_Server = @import("VNC_Server.zig");
 const SDL_Display = @import("SDL_Display.zig");
 
-const network = @import("network");
 const sdl = @import("SDL2.zig");
 
 const hw = struct {
@@ -73,8 +72,6 @@ pub fn initialize(comptime video_drivers: std.StaticStringMap(VideoDriverCtor)) 
             @compileError("duplicate video driver key: " ++ dri);
     };
 
-    try network.init();
-
     if (sdl_enabled) {
         if (sdl.SDL_Init(sdl.SDL_INIT_EVERYTHING) < 0) {
             @panic("failed to init SDL");
@@ -133,12 +130,12 @@ pub fn initialize(comptime video_drivers: std.StaticStringMap(VideoDriverCtor)) 
                 const address_str = iter.next() orelse badKernelOption("video", "missing vnc address", .{});
                 const port_str = iter.next() orelse badKernelOption("video", "missing vnc port", .{});
 
-                const address = network.Address.parse(address_str) catch badKernelOption("video", "bad vnc endpoint '{s}'", .{address_str});
                 const port = std.fmt.parseInt(u16, port_str, 10) catch badKernelOption("video", "bad vnc endpoint '{s}'", .{port_str});
+                const endpoint = std.Io.net.IpAddress.parseIp4(address_str, port) catch badKernelOption("video", "bad vnc endpoint '{s}'", .{address_str});
 
                 const server = try VNC_Server.init(
                     global_memory,
-                    .{ .address = address, .port = port },
+                    endpoint,
                     res_x,
                     res_y,
                 );

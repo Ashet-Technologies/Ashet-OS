@@ -29,7 +29,6 @@ pub fn build(b: *std.Build) void {
     const ashet_fs_dep = b.dependency("ashet_fs", .{});
     const ashet_std_dep = b.dependency("ashet_std", .{});
     const args_dep = b.dependency("args", .{});
-    const network_dep = b.dependency("network", .{});
     const vnc_dep = b.dependency("vnc", .{});
     const lwip_dep = b.dependency("lwip", .{ .target = kernel_target, .optimize = .fast });
     const libc_dep = b.dependency("foundation-libc", .{
@@ -97,7 +96,6 @@ pub fn build(b: *std.Build) void {
     const ashet_fs_mod = ashet_fs_dep.module("ashet-fs");
     const ashet_std_mod = ashet_std_dep.module("ashet-std");
     const args_mod = args_dep.module("args");
-    const network_mod = network_dep.module("network");
     const vnc_mod = vnc_dep.module("vnc");
     const zfat_mod = zfat_dep.module("zfat");
     const lwip_mod = lwip_dep.module("lwip");
@@ -317,9 +315,6 @@ pub fn build(b: *std.Build) void {
         //     .use_pkg_config = .force,
         //     .search_strategy = .mode_first,
         // });
-
-        // only required on hosted instances:
-        kernel_mod.addImport("network", network_mod);
 
         // TODO(0.17-1): Add back X11 support:
         // kernel_mod.addImport("x11", zig_mod);

@@ -98,8 +98,9 @@ const stack_pattern_probing_redzone_size = 128;
 const min_stack_alignment = 16;
 
 const scheduler_cc: std.builtin.CallingConvention = switch (builtin.cpu.arch) {
+    // TODO: switch kernel CC to stdcall.
     .x86 => if (builtin.os.tag == .windows)
-        .{ .x86_win = .{} }
+        .{ .x86_mingw = .{} }
     else
         .{ .x86_sysv = .{} },
     .thumb => .{ .arm_aapcs = .{} },
