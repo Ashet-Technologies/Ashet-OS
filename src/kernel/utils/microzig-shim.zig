@@ -78,11 +78,11 @@ pub const drivers = struct {
                 _,
 
                 pub fn new(in: u7) Address {
-                    return @enumFromInt(in);
+                    return @fromBackingInt(@intCast(in));
                 }
 
                 pub fn check_reserved(addr: Address) Address.Error!void {
-                    const value: u7 = @intFromEnum(addr);
+                    const value: u7 = @backingInt(addr);
                     switch (value) {
                         0b0000000 => return error.GeneralCall,
                         0b0000001 => return error.CBUSAddress,
@@ -106,7 +106,7 @@ pub const drivers = struct {
             _,
 
             pub fn from_us(us: u64) Duration {
-                return @enumFromInt(us);
+                return @fromBackingInt(@intCast(us));
             }
 
             pub fn from_ms(ms: u64) Duration {
@@ -120,7 +120,7 @@ pub const drivers = struct {
             deadline: ?Absolute,
             pub fn init_relative(instant: kernel.time.Instant, timeout: ?Duration) Deadline {
                 return .{
-                    .deadline = if (timeout) |t| instant.add_ms(@intFromEnum(t)) else null,
+                    .deadline = if (timeout) |t| instant.add_ms(@backingInt(t)) else null,
                 };
             }
 
@@ -146,6 +146,59 @@ pub const drivers = struct {
 };
 
 pub const utilities = struct {
+    pub fn IntFracDiv(int_bits: comptime_int, frac_bits: comptime_int) type {
+        const FixedPoint = @Int(.unsigned, int_bits + frac_bits);
+        return packed struct(FixedPoint) {
+            pub const Int = @Int(.unsigned, int_bits);
+            pub const Frac = @Int(.unsigned, frac_bits);
+            pub const FixedP = FixedPoint;
+
+            frac: Frac,
+            int: Int,
+
+            /// Writes upper bits to int and lower bits to frac
+            pub fn from_fixedp(fixedp: FixedP) !@This() {
+                const ret: @This() = @bitCast(fixedp);
+                return if (ret.int > 0) ret else error.DividerTooSmall;
+            }
+
+            /// Returns clock configuration that most closely matches the given ratio
+            pub fn from_float(ratio: anytype) @This() {
+                const info = @typeInfo(@TypeOf(ratio));
+                if (info != .float and info != .comptime_float)
+                    @compileError("Expected ratio to be a float, got " ++ @typeName(@TypeOf(ratio)));
+
+                const fixedp = ratio * (1 << frac_bits);
+                if (comptime info == .comptime_float and fixedp >= (1 << (int_bits + frac_bits)))
+                    @compileError("Divider too big");
+
+                return from_fixedp(@round(fixedp)) catch unreachable;
+            }
+
+            /// Returns clock configuration that most closely matches the ratio of in/out
+            pub fn from_ratio(in: comptime_int, out: comptime_int) @This() {
+                // Maybe use rounding instead of truncating division?
+                return comptime from_fixedp((in << frac_bits) / out) catch unreachable;
+            }
+
+            /// Useful for ratio comparisons
+            pub fn to_fixedp(self: @This()) FixedP {
+                return @bitCast(self);
+            }
+
+            /// Returns a ratio that most closely matches this configuration
+            pub fn to_float(self: @This(), Float: type) Float {
+                if (@typeInfo(Float) != .float and @typeInfo(Float) != .comptime_float)
+                    @compileError("Expected return type to be a float, got " ++ @typeName(Float));
+
+                const int_shifted = @shlExact(@as(FixedP, self.int), frac_bits);
+                const combined = int_shifted | @as(FixedP, self.frac);
+
+                return @as(Float, @floatFromInt(combined)) / (1 << frac_bits);
+            }
+        };
+    }
+
     /// A helper class that allows operating on a slice of slices
     /// with similar operations to those of a slice.
     pub fn SliceVector(comptime Slice: type) type {
@@ -155,24 +208,17 @@ pub const utilities = struct {
         if (type_info.pointer.size != .slice)
             @compileError("Slice must have a slice type!");
 
-        const item_ptr_info: std.builtin.Type = .{
-            .pointer = .{
-                .alignment = @min(type_info.pointer.alignment, @alignOf(type_info.pointer.child)),
-                .size = .one,
-                .child = type_info.pointer.child,
-                .address_space = type_info.pointer.address_space,
-                .is_const = type_info.pointer.is_const,
-                .is_volatile = type_info.pointer.is_volatile,
-                .is_allowzero = type_info.pointer.is_allowzero,
-                .sentinel_ptr = null,
-            },
+        const item_ptr_attrs = blk: {
+            var attrs = type_info.pointer.attrs;
+            attrs.@"align" = @min(attrs.@"align" orelse @alignOf(type_info.pointer.child), @alignOf(type_info.pointer.child));
+            break :blk attrs;
         };
 
         return struct {
             const Vector = @This();
 
             pub const Item = type_info.pointer.child;
-            pub const ItemPtr = @Type(item_ptr_info);
+            pub const ItemPtr = @Pointer(.one, item_ptr_attrs, type_info.pointer.child, null);
 
             /// The slice of slices. The first and the last slice of this slice must
             /// be non-empty or the slice-of-slices must be empty.
@@ -383,7 +429,7 @@ pub const concurrency = struct {
             const Bit = std.math.Log2Int(BlockType);
             const Self = @This();
 
-            blocks: [BlockNum]std.atomic.Value(BlockType) = .{std.atomic.Value(BlockType){ .raw = 0 }} ** BlockNum,
+            blocks: [BlockNum]std.atomic.Value(BlockType) = @splat(std.atomic.Value(BlockType){ .raw = 0 }),
 
             /// Sets the bit at `bit_index` to 1.
             ///

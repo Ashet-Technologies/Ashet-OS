@@ -1,6 +1,5 @@
 const std = @import("std");
 const builtin = @import("builtin");
-const network = @import("network");
 const vnc = @import("vnc");
 const logger = std.log.scoped(.host_vnc_server);
 
@@ -11,42 +10,37 @@ const x11 = @import("../../drivers/input/x11.zig");
 const VNC_Server = @This();
 
 allocator: std.mem.Allocator,
-socket: network.Socket,
+listener: std.Io.net.Server,
 
 screen: ashet.drivers.video.Host_VNC_Output,
 input: ashet.drivers.input.Host_VNC_Input,
 
 /// Guards the `current_session` field access.
-session_lock: std.Thread.Mutex = .{},
+session_lock: std.Io.Mutex = .init,
 current_session: ?*Session_State = null,
 
 pub fn init(
     allocator: std.mem.Allocator,
-    endpoint: network.EndPoint,
+    endpoint: std.Io.net.IpAddress,
     width: u16,
     height: u16,
 ) !*VNC_Server {
-    var server_sock = try network.Socket.create(.ipv4, .tcp);
-    errdefer server_sock.close();
+    const io = ashet.platform.hosted.io();
+    var listener = try endpoint.listen(io, .{ .reuse_address = true, .kernel_backlog = 0 });
+    errdefer listener.deinit(io);
 
-    try server_sock.enablePortReuse(true);
-    try server_sock.bind(endpoint);
-
-    try server_sock.listen();
-
-    logger.info("Host Screen VNC Server available at {!f}", .{
-        server_sock.getLocalEndPoint(),
-    });
+    logger.info("Host Screen VNC Server available at {f}", .{listener.socket.address});
 
     const server = try allocator.create(VNC_Server);
     errdefer allocator.destroy(server);
 
     server.* = .{
         .allocator = allocator,
-        .socket = server_sock,
+        .listener = listener,
         .screen = try ashet.drivers.video.Host_VNC_Output.init(width, height),
         .input = ashet.drivers.input.Host_VNC_Input.init(),
     };
+    server.screen.on_flush = notify_flush;
 
     const accept_thread = try std.Thread.spawn(.{}, connection_handler, .{server});
     accept_thread.detach();
@@ -72,27 +66,28 @@ fn connection_handler(vd: *VNC_Server) !void {
     if (builtin.single_threaded)
         @compileError("Cannot use VNC_Server in single-threaded environment!");
 
+    const io = ashet.platform.hosted.io();
     while (true) {
         var local_arena = std.heap.ArenaAllocator.init(std.heap.page_allocator);
         defer local_arena.deinit();
 
         const local_allocator = local_arena.allocator();
 
-        const client = try vd.socket.accept();
+        const client = try vd.listener.accept(io);
 
-        const remote_endpoint = client.getRemoteEndPoint();
-        logger.info("VNC connection {!f} connected", .{remote_endpoint});
-        defer logger.info("VNC connection {!f} disconnected", .{remote_endpoint});
+        const remote_endpoint = client.socket.address;
+        logger.info("VNC connection {f} connected", .{remote_endpoint});
+        defer logger.info("VNC connection {f} disconnected", .{remote_endpoint});
 
         var read_buffer: [1024]u8 = undefined;
         var write_buffer: [1024]u8 = undefined;
-        var server = try vnc.Server.open(std.heap.page_allocator, client, .{
+        var server = try vnc.Server.open(std.heap.page_allocator, io, client, .{
             .screen_width = vd.screen.width,
             .screen_height = vd.screen.height,
             .desktop_name = "Ashet OS",
             .pixel_format = indexed8_pixel_format,
         }, .{ .reader = &read_buffer, .writer = &write_buffer });
-        defer server.close();
+        defer server.close(io);
 
         const new_framebuffer = try local_allocator.dupe(ashet.abi.Color, vd.screen.backbuffer);
         defer local_allocator.free(new_framebuffer);
@@ -103,9 +98,6 @@ fn connection_handler(vd: *VNC_Server) !void {
         std.debug.print("protocol version:  {}\n", .{server.protocol_version});
         std.debug.print("shared connection: {}\n", .{server.shared_connection});
 
-        var request_arena = std.heap.ArenaAllocator.init(local_allocator);
-        defer request_arena.deinit();
-
         var session: Session_State = .{
             .server = &server,
             .new_framebuffer = new_framebuffer,
@@ -114,98 +106,36 @@ fn connection_handler(vd: *VNC_Server) !void {
 
         // Now store the session thread-safe into the server:
         {
-            vd.session_lock.lock();
+            vd.session_lock.lockUncancelable(io);
             vd.current_session = &session;
-            vd.session_lock.unlock();
+            vd.session_lock.unlock(io);
         }
         defer {
-            vd.session_lock.lock();
+            vd.session_lock.lockUncancelable(io);
             vd.current_session = null;
-            vd.session_lock.unlock();
+            vd.session_lock.unlock(io);
         }
 
-        request_loop: while (true) {
-            _ = request_arena.reset(.retain_capacity);
-
+        while (true) {
             const maybe_event = server.waitEvent() catch |err| switch (err) {
-                error.ReadFailed => {
-                    const sock_err = server.socket_reader.err.?;
-                    switch (sock_err) {
-                        error.ConnectionResetByPeer => {
-                            logger.warn("VNC client disconnected.", .{});
-                            break :request_loop;
-                        },
-                        error.SystemResources,
-                        error.ConnectionTimedOut,
-                        error.SocketNotConnected,
-                        error.WouldBlock,
-                        error.Unexpected,
-                        error.MessageTooBig,
-                        error.NetworkSubsystemFailed,
-                        error.SocketNotBound,
-                        error.ConnectionRefused,
-                        => {
-                            logger.err("processing client event failed: {t}", .{err});
-                            return err;
-                        },
-                    }
+                error.ReadFailed => switch (server.stream_reader.err.?) {
+                    error.ConnectionResetByPeer, error.SocketUnconnected => null,
+                    else => |stream_err| {
+                        logger.err("reading client event failed: {t}", .{stream_err});
+                        return err;
+                    },
                 },
-                error.EndOfStream => {
-                    logger.warn("VNC client disconnected.", .{});
-                    break :request_loop;
-                },
-                error.OutOfMemory, error.ProtocolViolation => {
+                error.EndOfStream => null,
+                else => {
                     logger.err("processing client event failed: {t}", .{err});
                     return err;
                 },
             };
             const event = maybe_event orelse {
                 logger.warn("VNC client disconnected.", .{});
-                break :request_loop;
+                break;
             };
-
-            vd.handle_event(&session, request_arena.allocator(), event) catch |err| switch (err) {
-                error.WriteFailed => {
-                    const sock_err = server.socket_writer.err.?;
-                    switch (sock_err) {
-                        error.ConnectionResetByPeer => {
-                            logger.warn("VNC client disconnected.", .{});
-                            break :request_loop;
-                        },
-                        error.BrokenPipe => {
-                            logger.warn("VNC client disconnected: {t}", .{sock_err});
-                            break :request_loop;
-                        },
-                        error.SystemResources,
-                        error.SocketNotConnected,
-                        error.WouldBlock,
-                        error.AccessDenied,
-                        error.Unexpected,
-                        error.FileNotFound,
-                        error.NameTooLong,
-                        error.SymLinkLoop,
-                        error.NotDir,
-                        error.MessageTooBig,
-                        error.AddressFamilyNotSupported,
-                        error.NetworkSubsystemFailed,
-                        error.FileDescriptorNotASocket,
-                        error.AddressNotAvailable,
-                        error.FastOpenAlreadyInProgress,
-                        error.NetworkUnreachable,
-                        error.ConnectionRefused,
-                        error.UnreachableAddress,
-                        => {
-                            logger.err("processing client event failed: {s}", .{@errorName(err)});
-                            return err;
-                        },
-                    }
-                },
-
-                error.Overflow, error.OutOfMemory => {
-                    logger.err("processing client event failed: {s}", .{@errorName(err)});
-                    return err;
-                },
-            };
+            handle_event(&session, event);
         }
     }
 }
@@ -224,7 +154,7 @@ const Session_State = struct {
     sent_full_update: bool = false,
 
     // Guards all socket writes on the VNC server and all of the following fields:
-    write_lock: std.Thread.Mutex = .{},
+    write_lock: std.Io.Mutex = .init,
 
     incremental_update_request: ?vnc.ClientEvent.FramebufferUpdateRequest = null,
 
@@ -233,14 +163,15 @@ const Session_State = struct {
 
 /// Notifies the VNC_Server of a flush event of the screen device.
 /// This allows us to hold back incremental updates until new content arrives.
-pub fn notify_flush(vd: *VNC_Server) void {
-    vd.session_lock.lock();
-    defer vd.session_lock.unlock();
+fn notify_flush(screen: *ashet.drivers.video.Host_VNC_Output) void {
+    const vd: *VNC_Server = @fieldParentPtr("screen", screen);
+    vd.session_lock.lockUncancelable(ashet.platform.hosted.io());
+    defer vd.session_lock.unlock(ashet.platform.hosted.io());
 
     const session = vd.current_session orelse return;
 
-    session.write_lock.lock();
-    defer session.write_lock.unlock();
+    session.write_lock.lockUncancelable(ashet.platform.hosted.io());
+    defer session.write_lock.unlock(ashet.platform.hosted.io());
 
     const incremental_update_req = session.incremental_update_request orelse return;
 
@@ -252,14 +183,15 @@ pub fn notify_flush(vd: *VNC_Server) void {
         local_arena.allocator(),
         incremental_update_req,
     ) catch |err| {
-        logger.err("failed to send incremental update: {t}", .{err});
+        const cause = if (err == error.WriteFailed) session.server.stream_writer.err orelse err else err;
+        logger.err("failed to send incremental update: {t}", .{cause});
     };
 }
 
 fn send_incremental_update(vd: *VNC_Server, state: *Session_State, request_allocator: std.mem.Allocator, req: vnc.ClientEvent.FramebufferUpdateRequest) !void {
     {
-        // vd.screen.backbuffer_lock.lock();
-        // defer vd.screen.backbuffer_lock.unlock();
+        // vd.screen.backbuffer_lock.lockUncancelable(ashet.platform.hosted.io());
+        // defer vd.screen.backbuffer_lock.unlock(ashet.platform.hosted.io());
         @memcpy(state.new_framebuffer, vd.screen.backbuffer);
     }
 
@@ -350,9 +282,9 @@ fn send_incremental_update(vd: *VNC_Server, state: *Session_State, request_alloc
     @memcpy(state.old_framebuffer, state.new_framebuffer);
 }
 
-fn handle_event(vd: *VNC_Server, state: *Session_State, request_allocator: std.mem.Allocator, event: vnc.ClientEvent) !void {
-    state.write_lock.lock();
-    defer state.write_lock.unlock();
+fn handle_event(state: *Session_State, event: vnc.ClientEvent) void {
+    state.write_lock.lockUncancelable(ashet.platform.hosted.io());
+    defer state.write_lock.unlock(ashet.platform.hosted.io());
 
     logger.debug("client event {}", .{event});
 
@@ -362,14 +294,11 @@ fn handle_event(vd: *VNC_Server, state: *Session_State, request_allocator: std.m
         }, // use internal handler
 
         .framebuffer_update_request => |req| {
-            _ = vd;
-            _ = request_allocator;
             state.incremental_update_request = req;
-            // try vd.send_incremental_update(state, request_allocator, req);
         },
 
         .key_event => |ev| {
-            if (x11.keyFromKeySym(@intFromEnum(ev.key))) |usage| {
+            if (x11.keyFromKeySym(@backingInt(ev.key))) |usage| {
                 var cs = ashet.CriticalSection.enter();
                 defer cs.leave();
 
@@ -380,7 +309,7 @@ fn handle_event(vd: *VNC_Server, state: *Session_State, request_allocator: std.m
                     },
                 });
             } else {
-                logger.warn("unmapped x11 key sym: {}", .{@intFromEnum(ev.key)});
+                logger.warn("unmapped x11 key sym: {}", .{@backingInt(ev.key)});
             }
         },
 

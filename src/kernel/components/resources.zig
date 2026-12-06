@@ -49,8 +49,8 @@ pub const HandlePool = struct {
     allocator: std.mem.Allocator,
 
     bit_map: std.DynamicBitSetUnmanaged = .{},
-    generations: std.ArrayListUnmanaged(EncodedHandle.Generation) = .{},
-    owners: std.SegmentedList(OwnershipNode, grow_margin) = .{},
+    generations: std.ArrayListUnmanaged(EncodedHandle.Generation) = .empty,
+    owners: @import("ashet-std").SegmentedList(OwnershipNode, grow_margin) = .{},
 
     pub fn init(allocator: std.mem.Allocator) HandlePool {
         return .{
@@ -129,14 +129,14 @@ pub const HandlePool = struct {
             encoded.generation,
         );
 
-        return @enumFromInt(@as(usize, @bitCast(encoded)));
+        return @fromBackingInt(@intCast(@as(usize, @bitCast(encoded))));
     }
 
     fn index_from_handle(pool: *HandlePool, handle: Handle) error{ InvalidHandle, DoubleFree, GenerationMismatch }!usize {
         std.debug.assert(pool.generations.items.len == pool.bit_map.capacity());
         std.debug.assert(pool.owners.len == pool.bit_map.capacity());
 
-        const handle_bits: EncodedHandle = @bitCast(@intFromEnum(handle));
+        const handle_bits: EncodedHandle = @bitCast(@backingInt(handle));
 
         handle_bits.validate_checksum() catch return error.InvalidHandle;
         if (handle_bits.index >= pool.bit_map.capacity())
@@ -193,7 +193,7 @@ pub const HandlePool = struct {
         std.debug.assert(pool.generations.items.len == pool.bit_map.capacity());
         std.debug.assert(pool.owners.len == pool.bit_map.capacity());
 
-        const handle_bits: EncodedHandle = @bitCast(@intFromEnum(handle));
+        const handle_bits: EncodedHandle = @bitCast(@backingInt(handle));
 
         handle_bits.validate_checksum() catch return error.InvalidHandle;
         if (handle_bits.index >= pool.bit_map.capacity())
@@ -280,10 +280,7 @@ pub const HandlePool = struct {
     pub const EncodedHandle = packed struct(usize) {
         const Checksum = u2;
         const Generation = u10;
-        const Index: type = @Type(.{ .int = .{
-            .signedness = .unsigned,
-            .bits = index_bits,
-        } });
+        const Index: type = @Int(.unsigned, index_bits);
 
         const generation_bits = @bitSizeOf(Generation);
         const checksum_bits = @bitSizeOf(Checksum);
@@ -412,7 +409,7 @@ test "HandlePool Stress Test" {
             }
 
             if (rng.float(f32) < fake_free_chance) {
-                const handle: Handle = @enumFromInt(rng.int(usize));
+                const handle: Handle = @fromBackingInt(@intCast(rng.int(usize)));
 
                 if (pool.free_by_handle(handle)) |_| {
                     const alive_index = std.mem.indexOfScalar(Handle, alive_handles.items, handle);
@@ -427,7 +424,7 @@ test "HandlePool Stress Test" {
             }
 
             if (rng.float(f32) < fake_resolve_chance) {
-                const handle: Handle = @enumFromInt(rng.int(usize));
+                const handle: Handle = @fromBackingInt(@intCast(rng.int(usize)));
 
                 if (pool.resolve(handle)) |_| {
                     try std.testing.expect(std.mem.indexOfScalar(Handle, alive_handles.items, handle) != null);
@@ -560,6 +557,9 @@ pub fn Destructor(comptime Resource: type, comptime destroyFn: fn (*Resource) vo
             std.debug.assert(res.system_resource.owners.len == 0);
             destroyFn(res);
         }
+
+        // Regular destructor has no notification:
+        const notify_destroy: ?fn (*Resource) void = null;
     };
     std.debug.assert(@sizeOf(T) == 0);
     return T;
@@ -576,7 +576,7 @@ pub fn DestructorWithNotification(comptime Resource: type, comptime destroyFn: f
         }
 
         /// Actually destructs the resource
-        fn destructor(res: *Resource) void {
+        pub fn destructor(res: *Resource) void {
             // assert we don't have a bug somewhere:
             std.debug.assert(res.system_resource.owners.len == 0);
             destroyFn(res);
@@ -584,9 +584,11 @@ pub fn DestructorWithNotification(comptime Resource: type, comptime destroyFn: f
 
         /// Notifies the resource that it's going to be destroyed
         /// immediatly.
-        fn notify_destroy(res: *Resource) void {
+        fn notify_destroy_fn(res: *Resource) void {
             notifyFn(res);
         }
+
+        const notify_destroy: ?fn (*Resource) void = notify_destroy_fn;
     };
     std.debug.assert(@sizeOf(T) == 0);
     return T;
@@ -732,9 +734,9 @@ pub fn destroy(resource: *SystemResource) void {
         inline else => |type_id| {
             const Resource = ashet.resources.InstanceType(type_id);
 
-            if (@hasDecl(Resource.Destructor, "notify_destroy")) {
+            if (Resource.Destructor.notify_destroy) |notify_destroy| {
                 const instance = resource.cast(Resource) catch unreachable;
-                Resource.Destructor.notify_destroy(instance);
+                notify_destroy(instance);
             }
         },
     }
