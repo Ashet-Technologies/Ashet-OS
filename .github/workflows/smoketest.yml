@@ -71,7 +71,7 @@ jobs:
 
       - name: Perform Smoke Test ${{ matrix.platform.runner }}
         run: |
-          zig build --pkg-dir "$ZIG_PKG_DIR" -Doptimize-kernel=${{ matrix.optimize_kernel }} -Dmachine=${{ matrix.platform.runner }} -Dgui=headless install
+          zig build --pkg-dir "$ZIG_PKG_DIR" -Doptimize-kernel=${{ matrix.optimize_kernel }} -Dgui=headless ${{ matrix.platform.runner }}
 
           # this command is allowed to fail, we're doing checks by grep.
           timeout 20s zig build --pkg-dir "$ZIG_PKG_DIR" -Doptimize-kernel=${{ matrix.optimize_kernel }} -Dmachine=${{ matrix.platform.runner }} -Dgui=headless run 2>&1 | tee kernel.log || true
