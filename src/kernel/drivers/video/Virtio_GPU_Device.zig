@@ -77,7 +77,7 @@ inline fn pal(vd: *Virtio_GPU_Device, color: Color) u32 {
 
     @setRuntimeSafety(false);
     return palette_lut[color.to_u8()];
-    // return @intFromEnum(color.to_abgr8888());
+    // return @backingInt(color.to_abgr8888());
 }
 
 fn begin_write_pixels(

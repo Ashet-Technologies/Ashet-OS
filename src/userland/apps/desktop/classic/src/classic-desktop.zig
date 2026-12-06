@@ -486,7 +486,7 @@ fn handle_desktop_event(desktop: abi.Desktop, event: *const abi.DesktopEvent) ca
 
         .show_message_box => {
             std.log.info("handle_desktop_event.show_message_box(request_id=0x{X:0>4}, caption='{f}', message='{f}', icon={s}, buttons='{f}')", .{
-                @intFromEnum(event.show_message_box.request_id),
+                @backingInt(event.show_message_box.request_id),
                 std.zig.fmtString(event.show_message_box.caption()),
                 std.zig.fmtString(event.show_message_box.message()),
                 @tagName(event.show_message_box.icon),
@@ -506,7 +506,7 @@ fn handle_desktop_event(desktop: abi.Desktop, event: *const abi.DesktopEvent) ca
         },
 
         _ => {
-            std.log.info("handle_desktop_event(invalid event: {d})", .{@intFromEnum(event.event_type)});
+            std.log.info("handle_desktop_event(invalid event: {d})", .{@backingInt(event.event_type)});
         },
     }
 

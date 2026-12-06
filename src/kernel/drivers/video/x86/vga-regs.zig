@@ -4,61 +4,61 @@ const x86 = ashet.ports.platforms.x86;
 
 pub const VgaPort = enum(u16) {
     pub fn read(port: VgaPort) u8 {
-        return x86.in(u8, @intFromEnum(port));
+        return x86.in(u8, @backingInt(port));
     }
 
     pub fn write(port: VgaPort, value: u8) void {
-        x86.out(u8, @intFromEnum(port), value);
+        x86.out(u8, @backingInt(port), value);
     }
 
     _,
 
     // Monochrome-compatible CRTC bank.
-    pub const crtc_index_monochrome: VgaPort = @enumFromInt(0x03B4);
-    pub const crtc_data_monochrome: VgaPort = @enumFromInt(0x03B5);
+    pub const crtc_index_monochrome: VgaPort = @fromBackingInt(0x03B4);
+    pub const crtc_data_monochrome: VgaPort = @fromBackingInt(0x03B5);
 
-    pub const feature_control_write_monochrome: VgaPort = @enumFromInt(0x03BA);
-    pub const input_status_1_monochrome: VgaPort = @enumFromInt(0x03BA);
+    pub const feature_control_write_monochrome: VgaPort = @fromBackingInt(0x03BA);
+    pub const input_status_1_monochrome: VgaPort = @fromBackingInt(0x03BA);
 
     /// Attribute Controller index/data stream.
-    pub const attribute_index_data: VgaPort = @enumFromInt(0x03C0);
+    pub const attribute_index_data: VgaPort = @fromBackingInt(0x03C0);
 
     /// Read-back port for the currently selected Attribute Controller register.
-    pub const attribute_data_read: VgaPort = @enumFromInt(0x03C1);
+    pub const attribute_data_read: VgaPort = @fromBackingInt(0x03C1);
 
-    pub const miscellaneous_output_write: VgaPort = @enumFromInt(0x03C2);
-    pub const input_status_0: VgaPort = @enumFromInt(0x03C2);
+    pub const miscellaneous_output_write: VgaPort = @fromBackingInt(0x03C2);
+    pub const input_status_0: VgaPort = @fromBackingInt(0x03C2);
 
-    pub const video_subsystem_enable: VgaPort = @enumFromInt(0x03C3);
+    pub const video_subsystem_enable: VgaPort = @fromBackingInt(0x03C3);
 
-    pub const sequencer_index: VgaPort = @enumFromInt(0x03C4);
-    pub const sequencer_data: VgaPort = @enumFromInt(0x03C5);
+    pub const sequencer_index: VgaPort = @fromBackingInt(0x03C4);
+    pub const sequencer_data: VgaPort = @fromBackingInt(0x03C5);
 
-    pub const palette_mask: VgaPort = @enumFromInt(0x03C6);
+    pub const palette_mask: VgaPort = @fromBackingInt(0x03C6);
 
     /// Read: DAC state.
     /// Write: palette read index.
-    pub const palette_read_index: VgaPort = @enumFromInt(0x03C7);
-    pub const dac_state: VgaPort = @enumFromInt(0x03C7);
+    pub const palette_read_index: VgaPort = @fromBackingInt(0x03C7);
+    pub const dac_state: VgaPort = @fromBackingInt(0x03C7);
 
-    pub const palette_write_index: VgaPort = @enumFromInt(0x03C8);
+    pub const palette_write_index: VgaPort = @fromBackingInt(0x03C8);
 
     /// Streaming DAC palette data.
-    pub const palette_data: VgaPort = @enumFromInt(0x03C9);
+    pub const palette_data: VgaPort = @fromBackingInt(0x03C9);
 
-    pub const feature_control_read: VgaPort = @enumFromInt(0x03CA);
+    pub const feature_control_read: VgaPort = @fromBackingInt(0x03CA);
 
-    pub const miscellaneous_output_read: VgaPort = @enumFromInt(0x03CC);
+    pub const miscellaneous_output_read: VgaPort = @fromBackingInt(0x03CC);
 
-    pub const graphics_controller_index: VgaPort = @enumFromInt(0x03CE);
-    pub const graphics_controller_data: VgaPort = @enumFromInt(0x03CF);
+    pub const graphics_controller_index: VgaPort = @fromBackingInt(0x03CE);
+    pub const graphics_controller_data: VgaPort = @fromBackingInt(0x03CF);
 
     // Color/graphics-compatible CRTC bank.
-    pub const crtc_index_color_graphics: VgaPort = @enumFromInt(0x03D4);
-    pub const crtc_data_color_graphics: VgaPort = @enumFromInt(0x03D5);
+    pub const crtc_index_color_graphics: VgaPort = @fromBackingInt(0x03D4);
+    pub const crtc_data_color_graphics: VgaPort = @fromBackingInt(0x03D5);
 
-    pub const feature_control_write_color_graphics: VgaPort = @enumFromInt(0x03DA);
-    pub const input_status_1_color_graphics: VgaPort = @enumFromInt(0x03DA);
+    pub const feature_control_write_color_graphics: VgaPort = @fromBackingInt(0x03DA);
+    pub const input_status_1_color_graphics: VgaPort = @fromBackingInt(0x03DA);
 };
 
 pub const IoAddressSelect = enum(u1) {

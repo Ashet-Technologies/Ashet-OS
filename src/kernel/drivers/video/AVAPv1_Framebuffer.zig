@@ -23,7 +23,7 @@ driver: Driver = .{
     },
 },
 
-device: std.fs.File,
+device: std.Io.File,
 
 pub fn init(
     file_name: []const u8,
@@ -35,72 +35,17 @@ pub fn init(
     logger.debug("try opening AVAPv1 device at \"{f}\"", .{
         std.zig.fmtString(file_name),
     });
-    fb.device = std.fs.cwd().openFile(file_name, .{ .mode = .read_write }) catch |err| switch (err) {
-        error.FileNotFound,
-        => return error.FileNotFound,
-
-        error.BadPathName,
-        error.IsDir,
-        error.NoDevice,
-        => return error.BadFile,
-
-        error.SystemResources,
-        error.WouldBlock,
-        error.AccessDenied,
-        error.ProcessNotFound,
-        error.Unexpected,
-        error.PermissionDenied,
-        error.SharingViolation,
-        error.PathAlreadyExists,
-        error.PipeBusy,
-        error.NameTooLong,
-        error.InvalidUtf8,
-        error.InvalidWtf8,
-        error.NetworkNotFound,
-        error.AntivirusInterference,
-        error.SymLinkLoop,
-        error.ProcessFdQuotaExceeded,
-        error.SystemFdQuotaExceeded,
-        error.FileTooBig,
-        error.NoSpaceLeft,
-        error.NotDir,
-        error.DeviceBusy,
-        error.FileLocksNotSupported,
-        error.FileBusy,
-        => return error.IoError,
+    const io = ashet.platform.hosted.io();
+    fb.device = std.Io.Dir.cwd().openFile(io, file_name, .{ .mode = .read_write }) catch |err| switch (err) {
+        error.FileNotFound => return error.FileNotFound,
+        error.BadPathName, error.IsDir, error.NoDevice => return error.BadFile,
+        else => return error.IoError,
     };
-    errdefer fb.device.close();
+    errdefer fb.device.close(io);
 
     const ack = ping(fb.device) catch |err| switch (err) {
-        error.InputOutput,
-        error.SystemResources,
-        error.IsDir,
-        error.OperationAborted,
-        error.BrokenPipe,
-        error.ConnectionResetByPeer,
-        error.ConnectionTimedOut,
-        error.NotOpenForReading,
-        error.SocketNotConnected,
-        error.WouldBlock,
-        error.Canceled,
-        error.AccessDenied,
-        error.ProcessNotFound,
-        error.LockViolation,
-        error.Unexpected,
-        error.PermissionDenied,
-        error.Overflow,
-        error.NoDevice,
-        error.FileTooBig,
-        error.NoSpaceLeft,
-        error.DeviceBusy,
-        error.DiskQuota,
-        error.InvalidArgument,
-        error.NotOpenForWriting,
-        error.MessageTooBig,
-        => return error.IoError,
-
-        error.Timeout,
-        => return error.DeviceUnresponsive,
+        error.Timeout => return error.DeviceUnresponsive,
+        else => return error.IoError,
     };
     if (!ack) {
         logger.err("device did not respond to ping", .{});
@@ -143,39 +88,8 @@ fn driver_begin_write_pixels(
     vd.begin_write_pixels(rectangle, pixels, stride, mode) catch |err| {
         logger.err("video driver failure: {t}", .{err});
         const call_err: ashet.abi.video.WritePixels.Error = switch (err) {
-            // OS I/O layer:
-            error.InputOutput,
-            error.SystemResources,
-            error.IsDir,
-            error.OperationAborted,
-            error.BrokenPipe,
-            error.ConnectionResetByPeer,
-            error.ConnectionTimedOut,
-            error.NotOpenForReading,
-            error.SocketNotConnected,
-            error.WouldBlock,
-            error.Canceled,
-            error.AccessDenied,
-            error.ProcessNotFound,
-            error.LockViolation,
-            error.Unexpected,
-            error.PermissionDenied,
-            error.NoDevice,
-            error.FileTooBig,
-            error.NoSpaceLeft,
-            error.DeviceBusy,
-            error.DiskQuota,
-            error.InvalidArgument,
-            error.NotOpenForWriting,
-            error.MessageTooBig,
-
-            // our I/O layer
-            error.Timeout,
-            error.MissingAcknowledge,
-            => error.IoError,
-
-            error.Overflow,
-            => @panic("Kernel did not sanitize inputs properly"),
+            error.Overflow => @panic("Kernel did not sanitize inputs properly"),
+            else => error.IoError,
         };
         return call.finalize(ashet.abi.video.WritePixels, call_err);
     };
@@ -199,7 +113,7 @@ fn begin_write_pixels(
     }
 }
 
-fn ping(port: std.fs.File) !bool {
+fn ping(port: std.Io.File) !bool {
     try write_command(port, .ping, "");
 
     const deadline: Deadline = .from_ms(100);
@@ -211,7 +125,7 @@ fn ping(port: std.fs.File) !bool {
     return header.ack;
 }
 
-pub fn write_buffer(port: std.fs.File, offset: u32, buffer: []const u8) !void {
+pub fn write_buffer(port: std.Io.File, offset: u32, buffer: []const u8) !void {
     const length: u32 = std.math.cast(u32, buffer.len +| 4) orelse return error.Overflow;
 
     try write_header(port, length, .write_buffer);
@@ -233,7 +147,7 @@ pub fn write_buffer(port: std.fs.File, offset: u32, buffer: []const u8) !void {
     }
 }
 
-pub fn write_rectangle(port: std.fs.File, rectangle: ashet.abi.Rectangle, pixels: []const Color, stride: usize) !void {
+pub fn write_rectangle(port: std.Io.File, rectangle: ashet.abi.Rectangle, pixels: []const Color, stride: usize) !void {
     const pixel_count = @as(u32, rectangle.width) * rectangle.height;
 
     // [ x: u16, y: u16, width: u32, pixel: u8, … ]
@@ -277,7 +191,7 @@ fn int_slice(comptime T: type, value: T) [@sizeOf(T)]u8 {
     return buf;
 }
 
-pub fn swap_buffers(port: std.fs.File) !void {
+pub fn swap_buffers(port: std.Io.File) !void {
     try write_command(port, .swap_buffer, "");
 
     const deadline: Deadline = .from_ms(100);
@@ -292,7 +206,7 @@ pub fn swap_buffers(port: std.fs.File) !void {
     }
 }
 
-fn write_command(port: std.fs.File, cmd: Command, buffer: []const u8) !void {
+fn write_command(port: std.Io.File, cmd: Command, buffer: []const u8) !void {
     logger.debug("=> cmd({t}, {} bytes)", .{ cmd, buffer.len });
 
     try write_header(port, buffer.len, cmd);
@@ -316,7 +230,7 @@ const Header = packed struct(u32) {
     ack: bool,
 };
 
-fn write_header(port: std.fs.File, length: usize, cmd: Command) !void {
+fn write_header(port: std.Io.File, length: usize, cmd: Command) !void {
     const enc = Header{
         .length = std.math.cast(u24, length) orelse return error.Overflow,
         .cmd = cmd,
@@ -328,7 +242,7 @@ fn write_header(port: std.fs.File, length: usize, cmd: Command) !void {
     try write_all(port, &cmd_buf);
 }
 
-fn write_footer(port: std.fs.File, total_length: usize) !void {
+fn write_footer(port: std.Io.File, total_length: usize) !void {
     const overhead = compute_padding(total_length);
     if (overhead > 0) {
         const padding: [4]u8 = @splat(0);
@@ -336,7 +250,7 @@ fn write_footer(port: std.fs.File, total_length: usize) !void {
     }
 }
 
-fn read_header(port: std.fs.File, deadline: Deadline) !Header {
+fn read_header(port: std.Io.File, deadline: Deadline) !Header {
     logger.debug("read cmd...", .{});
     var buffer: [4]u8 = undefined;
     try read_all(port, &buffer, deadline);
@@ -346,12 +260,12 @@ fn read_header(port: std.fs.File, deadline: Deadline) !Header {
     return header;
 }
 
-fn read_footer(port: std.fs.File, response: Header, deadline: Deadline) !void {
+fn read_footer(port: std.Io.File, response: Header, deadline: Deadline) !void {
     const overhead = compute_padding(response.length);
     try read_discarding(port, overhead, deadline, .ignore);
 }
 
-fn read_discarding(port: std.fs.File, length: usize, deadline: Deadline, output: enum { ignore, log }) !void {
+fn read_discarding(port: std.Io.File, length: usize, deadline: Deadline, output: enum { ignore, log }) !void {
     var buffer: [8192]u8 = undefined;
 
     var count: usize = 0;
@@ -359,7 +273,7 @@ fn read_discarding(port: std.fs.File, length: usize, deadline: Deadline, output:
         try deadline.check();
 
         const limit = @min(buffer.len, length - count);
-        const len = try port.read(buffer[0..limit]);
+        const len = try read(port, buffer[0..limit]);
 
         if (len > 0 and output == .log) {
             logger.err("unexpected data from device: {x} (\"{f}\")", .{
@@ -377,20 +291,27 @@ fn compute_padding(total_length: usize) usize {
     return aligned - total_length;
 }
 
-fn write_all(port: std.fs.File, buffer: []const u8) !void {
+fn write_all(port: std.Io.File, buffer: []const u8) !void {
     // logger.debug("write {d} bytes", .{buffer.len});
 
-    try port.writeAll(buffer);
+    try port.writeStreamingAll(ashet.platform.hosted.io(), buffer);
 }
 
-fn read_all(port: std.fs.File, buffer: []u8, deadline: Deadline) !void {
+fn read(port: std.Io.File, buffer: []u8) !usize {
+    return port.readStreaming(ashet.platform.hosted.io(), &.{buffer}) catch |err| switch (err) {
+        error.EndOfStream => 0,
+        else => err,
+    };
+}
+
+fn read_all(port: std.Io.File, buffer: []u8, deadline: Deadline) !void {
     // logger.debug("read {d} bytes", .{buffer.len});
 
     var offset: usize = 0;
     while (offset < buffer.len) {
         try deadline.check();
 
-        const len = try port.read(buffer[offset..]);
+        const len = try read(port, buffer[offset..]);
 
         // if (len > 0) {
         //     logger.debug(" .. {x}", .{buffer[offset .. offset + len]});
@@ -403,12 +324,12 @@ fn read_all(port: std.fs.File, buffer: []u8, deadline: Deadline) !void {
 const Deadline = struct {
     pub const infinite: Deadline = .{ .end = null, .duration = 0 };
 
-    start: ?std.time.Instant,
+    start: ?std.Io.Timestamp,
     duration: u64,
 
     pub fn from_ms(ms: u64) Deadline {
         return .{
-            .start = std.time.Instant.now() catch @panic("unsupported system"),
+            .start = std.Io.Clock.awake.now(ashet.platform.hosted.io()),
             .duration = std.time.ns_per_ms * ms,
         };
     }
@@ -416,8 +337,8 @@ const Deadline = struct {
     pub fn check(deadline: Deadline) !void {
         const start = deadline.start orelse return;
 
-        const now = std.time.Instant.now() catch unreachable;
-        if (now.since(start) >= deadline.duration)
+        const now = std.Io.Clock.awake.now(ashet.platform.hosted.io());
+        if (start.durationTo(now).nanoseconds >= deadline.duration)
             return error.Timeout;
     }
 };

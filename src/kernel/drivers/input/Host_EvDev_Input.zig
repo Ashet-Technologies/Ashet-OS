@@ -55,12 +55,12 @@ dropped: bool = false,
 wheel: i32 = 0,
 
 pub fn init(path: []const u8) !Host_EvDev_Input {
-    const fd = try std.posix.open(path, .{
+    const fd = try std.posix.openat(std.posix.AT.FDCWD, path, .{
         .ACCMODE = .RDONLY,
         .NONBLOCK = true,
         .CLOEXEC = true,
     }, 0);
-    errdefer std.posix.close(fd);
+    errdefer _ = linux.close(fd);
 
     var version: i32 = undefined;
     try query(fd, get_version, &version);
@@ -72,7 +72,7 @@ pub fn init(path: []const u8) !Host_EvDev_Input {
 
 fn query(fd: std.posix.fd_t, request: u32, result: anytype) !void {
     while (true) {
-        switch (linux.E.init(linux.ioctl(fd, request, @intFromPtr(result)))) {
+        switch (linux.errno(linux.ioctl(fd, request, @intFromPtr(result)))) {
             .SUCCESS => return,
             .INTR => continue,
             .NOTTY => return error.NotEvdevDevice,
@@ -114,7 +114,7 @@ fn keyEvent(code: u16, down: bool) ?ashet.input.raw.Event {
 fn disable(device: *Host_EvDev_Input, comptime message: []const u8, args: anytype) void {
     const fd = device.fd orelse return;
     logger.err("disabling evdev fd {}: " ++ message, .{fd} ++ args);
-    std.posix.close(fd);
+    _ = linux.close(fd);
     device.fd = null;
     device.event_count = 0;
     device.event_index = 0;
@@ -165,7 +165,7 @@ fn poll(driver: *Driver) void {
         if (device.event_index == device.event_count) {
             const buffer = std.mem.sliceAsBytes(device.events[0..records_left]);
             const result = linux.read(fd, buffer.ptr, buffer.len);
-            switch (linux.E.init(result)) {
+            switch (linux.errno(result)) {
                 .SUCCESS => {},
                 .INTR => continue,
                 .AGAIN => return,

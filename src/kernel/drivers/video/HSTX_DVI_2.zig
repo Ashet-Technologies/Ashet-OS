@@ -98,8 +98,9 @@ pub fn init(comptime clock_config: rp2350.clocks.config.Global) !HSTX_DVI {
             .class = .{
                 .video = .{
                     .get_properties_fn = get_properties,
-                    .get_one_vblank_event_fn = get_one_vblank_event,
                     .begin_write_pixels_fn = begin_write_pixels,
+                    .vblank_fns = .{ .get_one_vblank_event_fn = get_one_vblank_event },
+                    .mapping_fns = null,
                 },
             },
         },
@@ -117,6 +118,7 @@ fn get_properties(dri: *Driver) ashet.video.DeviceProperties {
     _ = vd;
     return .{
         .resolution = framebuffer_size,
+        .buffer_support = .none,
     };
 }
 

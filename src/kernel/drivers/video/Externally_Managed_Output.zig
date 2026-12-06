@@ -14,7 +14,7 @@ const std = @import("std");
 const ashet = @import("../../main.zig");
 const logger = std.log.scoped(.virtual_screen);
 
-const Host_VNC_Output = @This();
+const Externally_Managed_Output = @This();
 const Driver = ashet.drivers.Driver;
 const Color = ashet.abi.Color;
 const Resolution = ashet.abi.Size;
@@ -28,8 +28,6 @@ pub const WritePixelsSyncFn = fn (
 ) void;
 
 pub const BackingStorage = enum { allocate, virtual };
-
-backbuffer_lock: std.Thread.Mutex = .{},
 
 backbuffer: ?[]Color,
 width: u16,
@@ -50,7 +48,7 @@ pub fn init(
     write_pixels_ctx: ?*anyopaque,
     comptime backing: BackingStorage,
     comptime supports_vblank_await: bool,
-) !Host_VNC_Output {
+) !Externally_Managed_Output {
     const fb: ?[]Color = switch (backing) {
         .allocate => try std.heap.page_allocator.alloc(Color, @as(u32, width) * @as(u32, height)),
         .virtual => null,
@@ -86,12 +84,12 @@ pub fn init(
     };
 }
 
-pub fn notify_vblank_event(vd: *Host_VNC_Output) void {
+pub fn notify_vblank_event(vd: *Externally_Managed_Output) void {
     vd.had_vblank_event.store(true, .seq_cst);
 }
 
 fn get_properties(driver: *Driver) ashet.video.DeviceProperties {
-    const vd: *Host_VNC_Output = @fieldParentPtr("driver", driver);
+    const vd: *Externally_Managed_Output = @fieldParentPtr("driver", driver);
     return .{
         .resolution = .{
             .width = vd.width,
@@ -102,7 +100,7 @@ fn get_properties(driver: *Driver) ashet.video.DeviceProperties {
 }
 
 fn get_one_vblank_event(driver: *Driver) bool {
-    const vd: *Host_VNC_Output = @fieldParentPtr("driver", driver);
+    const vd: *Externally_Managed_Output = @fieldParentPtr("driver", driver);
 
     const had_vblank = vd.had_vblank_event.swap(false, .seq_cst);
 
@@ -117,7 +115,7 @@ fn begin_write_pixels(
     stride: usize,
     mode: ashet.abi.video.PresentMode,
 ) void {
-    const vd: *Host_VNC_Output = @fieldParentPtr("driver", driver);
+    const vd: *Externally_Managed_Output = @fieldParentPtr("driver", driver);
 
     if (vd.backbuffer) |backbuffer| {
         ashet.video.utils.copy_pixels(
