@@ -20,5 +20,8 @@
         .libashet = .{
             .path = "module",
         },
+        .std_fork = .{
+            .path = "../std_fork",
+        },
     },
 }

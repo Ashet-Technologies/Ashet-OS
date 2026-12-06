@@ -1,8 +1,8 @@
 name: Deploy os.ashet.computer
 
 env:
-  ZIG_VERSION: "0.15.2"
-  ZIG_GLOBAL_CACHE_DIR: ${{ github.workspace }}/.zig-global-cache
+  ZIG_VERSION: "0.17.1"
+  ZIG_PKG_DIR: ${{ github.workspace }}/zig-pkg
 
 on:
   push:
@@ -47,8 +47,7 @@ jobs:
       - name: Cache Zig package cache
         uses: actions/cache@v4
         with:
-          # Zig stores downloaded packages in the p subdirectory of the global cache.
-          path: ${{ env.ZIG_GLOBAL_CACHE_DIR }}/p
+          path: ${{ env.ZIG_PKG_DIR }}
           key: zig-pkg-cache-${{ env.ZIG_VERSION }}-${{ steps.zig-pkg-cache-key.outputs.key }}
           restore-keys: |
             zig-pkg-cache-${{ env.ZIG_VERSION }}-
@@ -57,7 +56,7 @@ jobs:
       - name: Build Website
         run: |
           cd src/website
-          zig build --global-cache-dir "$ZIG_GLOBAL_CACHE_DIR"
+          zig build --pkg-dir "$ZIG_PKG_DIR"
 
       - name: Setup Pages
         uses: actions/configure-pages@v5

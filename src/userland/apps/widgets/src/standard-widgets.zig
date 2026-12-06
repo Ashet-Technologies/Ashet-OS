@@ -4,12 +4,6 @@ const generated_widgets = @import("generated_widgets");
 
 const draw_lib = @import("draw.zig");
 
-pub const std_options = ashet.core.std_options;
-pub const panic = ashet.core.panic;
-comptime {
-    _ = ashet.core;
-}
-
 const abi = ashet.abi;
 const Size = abi.Size;
 const Point = abi.Point;
@@ -30,7 +24,13 @@ pub const draw = draw_lib;
 var theme: Theme = undefined;
 
 pub fn main() !void {
-    errdefer |err| std.log.err("Failed to setup standard widgets: {s}", .{@errorName(err)});
+    return main_impl() catch |err| {
+        std.log.err("Failed to setup standard widgets: {s}", .{@errorName(err)});
+        return err;
+    };
+}
+
+fn main_impl() !void {
 
     // TODO: Load theme from disk via common implementation shared between desktop server and
     //       widget server.
@@ -177,7 +177,8 @@ fn WidgetWrapper(comptime WidgetImpl: type) type {
                 },
 
                 else => {
-                    if (@hasDecl(WidgetImpl, "handle_event")) {
+                    const _handle_event = WidgetImpl.handle_event;
+                    if (@TypeOf(_handle_event) != void) {
                         wrapper.impl.handle_event(event.*) catch |err| {
                             std.log.err("failed to handle event {} for {s}: {s}", .{ event.event_type, @typeName(WidgetImpl), @errorName(err) });
                         };
@@ -223,6 +224,8 @@ pub const Label = struct {
         label.text.deinit(ashet.process.mem.allocator());
         label.* = undefined;
     }
+
+    pub const handle_event = {};
 
     pub fn paint(label: *Label, cq: *CommandQueue, size: Size) !void {
         try cq.clear(theme.window_active.background);
@@ -1138,7 +1141,7 @@ pub fn draw_panel(cq: *CommandQueue, opt: struct {
 // };
 
 fn rstrip(text: []const u8) []const u8 {
-    return std.mem.trimRight(u8, text, " \r\n\t");
+    return std.mem.trimEnd(u8, text, " \r\n\t");
 }
 
 fn compute_align(al: ashet.gui.widgets.Alignment, aligned_size: u16, available_size: u16) i16 {

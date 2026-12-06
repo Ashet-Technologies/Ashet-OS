@@ -1,0 +1,269 @@
+// @create std/os/ashet.zig
+const std = @import("../std.zig");
+const builtin = @import("builtin");
+const root = @import("root");
+
+pub fn _start(ptr: ?*anyopaque) callconv(.c) u32 {
+    _ = ptr;
+
+    const res = @import("root").main();
+    const Res = @TypeOf(res);
+
+    if (@typeInfo(Res) == .error_union) {
+        if (res) |unwrapped_res| {
+            const UnwrappedRes = @TypeOf(unwrapped_res);
+
+            if (UnwrappedRes == u32) {
+                return unwrapped_res;
+            } else if (UnwrappedRes == void) {
+                return 0; // TODO: @backingInt(abi.process.ExitCode.success);
+            } else {
+                @compileError("Return type of main must either be void, u32 or an error union that unwraps to void or u32!");
+            }
+        } else |err| {
+            std.log.err("main() returned the following error code: {s}", .{@errorName(err)});
+            return 1; // TODO: @backingInt(abi.process.ExitCode.failure);
+        }
+    } else if (Res == u32) {
+        return res;
+    } else if (Res == void) {
+        return 0; // TODO: @backingInt(abi.process.ExitCode.success);
+    } else {
+        @compileError("Return type of main must either be void, u32 or an error union that unwraps to void or u32!");
+    }
+
+    unreachable;
+}
+
+/// Ashet OS panic handler
+pub const panic = struct {
+    // TODO
+    /// Prints the message to stderr without a newline and then traps.
+    ///
+    /// Explicit calls to `@panic` lower to calling this function.
+    pub fn call(msg: []const u8, ra: ?usize) noreturn {
+        @branchHint(.cold);
+        _ = ra;
+
+        write_log(.critical, msg);
+        @trap();
+    }
+
+    pub fn sentinelMismatch(expected: anytype, found: @TypeOf(expected)) noreturn {
+        @branchHint(.cold);
+        _ = found;
+        call("sentinel mismatch", null);
+    }
+
+    pub fn unwrapError(err: anyerror) noreturn {
+        @branchHint(.cold);
+        _ = &err;
+        call("attempt to unwrap error", null);
+    }
+
+    pub fn outOfBounds(index: usize, len: usize) noreturn {
+        @branchHint(.cold);
+        _ = index;
+        _ = len;
+        call("index out of bounds", null);
+    }
+
+    pub fn startGreaterThanEnd(start: usize, end: usize) noreturn {
+        @branchHint(.cold);
+        _ = start;
+        _ = end;
+        call("start index is larger than end index", null);
+    }
+
+    pub fn inactiveUnionField(active: anytype, accessed: @TypeOf(active)) noreturn {
+        @branchHint(.cold);
+        _ = accessed;
+        call("access of inactive union field", null);
+    }
+
+    pub fn sliceCastLenRemainder(src_len: usize) noreturn {
+        @branchHint(.cold);
+        _ = src_len;
+        call("slice length does not divide exactly into destination elements", null);
+    }
+
+    pub fn reachedUnreachable() noreturn {
+        @branchHint(.cold);
+        call("reached unreachable code", null);
+    }
+
+    pub fn unwrapNull() noreturn {
+        @branchHint(.cold);
+        call("attempt to use null value", null);
+    }
+
+    pub fn castToNull() noreturn {
+        @branchHint(.cold);
+        call("cast causes pointer to be null", null);
+    }
+
+    pub fn incorrectAlignment() noreturn {
+        @branchHint(.cold);
+        call("incorrect alignment", null);
+    }
+
+    pub fn invalidErrorCode() noreturn {
+        @branchHint(.cold);
+        call("invalid error code", null);
+    }
+
+    pub fn unexpectedErrorCode(err: anyerror) noreturn {
+        @branchHint(.cold);
+        _ = &err;
+        call("unexpected error code", null);
+    }
+
+    pub fn integerOutOfBounds() noreturn {
+        @branchHint(.cold);
+        call("integer does not fit in destination type", null);
+    }
+
+    pub fn integerOverflow() noreturn {
+        @branchHint(.cold);
+        call("integer overflow", null);
+    }
+
+    pub fn shlOverflow() noreturn {
+        @branchHint(.cold);
+        call("left shift overflowed bits", null);
+    }
+
+    pub fn shrOverflow() noreturn {
+        @branchHint(.cold);
+        call("right shift overflowed bits", null);
+    }
+
+    pub fn divideByZero() noreturn {
+        @branchHint(.cold);
+        call("division by zero", null);
+    }
+
+    pub fn exactDivisionRemainder() noreturn {
+        @branchHint(.cold);
+        call("exact division produced remainder", null);
+    }
+
+    pub fn integerPartOutOfBounds() noreturn {
+        @branchHint(.cold);
+        call("integer part of floating point value out of bounds", null);
+    }
+
+    pub fn corruptSwitch() noreturn {
+        @branchHint(.cold);
+        call("switch on corrupt value", null);
+    }
+
+    pub fn shiftRhsTooBig() noreturn {
+        @branchHint(.cold);
+        call("shift amount is greater than the type size", null);
+    }
+
+    pub fn invalidEnumValue() noreturn {
+        @branchHint(.cold);
+        call("invalid enum value", null);
+    }
+
+    pub fn forLenMismatch() noreturn {
+        @branchHint(.cold);
+        call("for loop over objects with non-equal lengths", null);
+    }
+
+    pub fn copyLenMismatch() noreturn {
+        @branchHint(.cold);
+        call("source and destination have non-equal lengths", null);
+    }
+
+    pub fn memcpyAlias() noreturn {
+        @branchHint(.cold);
+        call("@memcpy arguments alias", null);
+    }
+
+    pub fn noreturnReturned() noreturn {
+        @branchHint(.cold);
+        call("'noreturn' function returned", null);
+    }
+
+    pub fn loadUninstantiableType() noreturn {
+        call("attempt to load uninstantiable type", null);
+    }
+};
+
+pub fn defaultLog(
+    comptime message_level: std.log.Level,
+    comptime scope: @TypeOf(.enum_literal),
+    comptime format: []const u8,
+    args: anytype,
+) void {
+    const level_txt = comptime message_level.asText();
+    const prefix2 = if (scope == .default) ": " else "(" ++ @tagName(scope) ++ "): ";
+
+    const writer = LogWriter{
+        .context = switch (message_level) {
+            .debug => .debug,
+            .err => .err,
+            .info => .notice,
+            .warn => .warn,
+        },
+    };
+
+    writer.print(level_txt ++ prefix2 ++ format ++ "\r\n", args) catch unreachable;
+}
+
+const LogLevel = enum(u8) {
+    critical = 0,
+    err = 1,
+    warn = 2,
+    notice = 3,
+    debug = 4,
+};
+
+pub const LogWriter = struct {
+    pub const WriteError = error{};
+
+    context: LogLevel,
+
+    pub fn write(self: LogWriter, bytes: []const u8) WriteError!usize {
+        return _write_log(self.context, bytes);
+    }
+
+    pub fn writeAll(self: LogWriter, bytes: []const u8) WriteError!void {
+        _ = try self.write(bytes);
+    }
+
+    pub fn print(self: LogWriter, comptime format: []const u8, args: anytype) WriteError!void {
+        var sink: Sink = .{ .level = self.context };
+        sink.interface.print(format, args) catch unreachable;
+    }
+
+    const Sink = struct {
+        level: LogLevel,
+        interface: std.Io.Writer = .{ .buffer = &.{}, .vtable = &.{ .drain = drain } },
+
+        fn drain(w: *std.Io.Writer, data: []const []const u8, splat: usize) std.Io.Writer.Error!usize {
+            const sink: *Sink = @fieldParentPtr("interface", w);
+            var written: usize = 0;
+            for (data[0 .. data.len - 1]) |bytes| {
+                write_log(sink.level, bytes);
+                written += bytes.len;
+            }
+            for (0..splat) |_| write_log(sink.level, data[data.len - 1]);
+            return written + data[data.len - 1].len * splat;
+        }
+    };
+
+    fn _write_log(log_level: LogLevel, message: []const u8) WriteError!usize {
+        write_log(log_level, message);
+        return message.len;
+    }
+};
+
+fn write_log(log_level: LogLevel, message: []const u8) void {
+    ashet_syscalls_process_debug_write_log(log_level, message.ptr, message.len);
+}
+
+extern fn ashet_syscalls_process_debug_write_log(log_level: LogLevel, message_ptr: [*]const u8, message_len: usize) callconv(.c) void;

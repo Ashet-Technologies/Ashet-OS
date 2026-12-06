@@ -7,15 +7,14 @@ const Driver = ashet.drivers.Driver;
 const Color = ashet.abi.Color;
 const Resolution = ashet.abi.Size;
 
-const VNC_Server = @import("../../port/hosted/VNC_Server.zig");
-
-backbuffer_lock: std.Thread.Mutex = .{},
+backbuffer_lock: std.Io.Mutex = .init,
 
 backbuffer: []Color,
 frontbuffer: []align(ashet.memory.page_size) Color,
 width: u16,
 height: u16,
 backbuffer_dirty: bool,
+on_flush: ?*const fn (*Host_VNC_Output) void = null,
 
 driver: Driver = .{
     .name = "Host VNC Screen",
@@ -69,9 +68,5 @@ fn flush(driver: *Driver) void {
     @memcpy(vd.backbuffer, vd.frontbuffer);
     vd.backbuffer_dirty = true;
 
-    vd.vnc_server().notify_flush();
-}
-
-fn vnc_server(output: *Host_VNC_Output) *VNC_Server {
-    return @fieldParentPtr("screen", output);
+    if (vd.on_flush) |notify| notify(vd);
 }

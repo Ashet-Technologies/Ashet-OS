@@ -1,12 +1,15 @@
 
-zig := "zig-0.15.2"
+zig := "zig-0.17.1"
 
 optimize_kernel := "false"
-optimize_apps := "Debug"
+optimize_apps := "debug"
 
-default_params := "--prominent-compile-errors -freference-trace=10"
+default_params := "-freference-trace=10"
 
 DEBUG_PORT := "/dev/waveshare-BCD6EEABCD.0"
+
+export ZIG_LOCAL_CACHE_DIR := join(justfile_directory(), ".zig-cache")
+export ZIG_LOCAL_PKG_DIR   := join(justfile_directory(), "zig-pkg")
 
 build:
     {{zig}} build {{default_params}} --summary none -Doptimize-kernel={{optimize_kernel}} -Doptimize-apps={{optimize_apps}} rv32-qemu-virt
@@ -20,6 +23,7 @@ build-kernel:
     {{zig}} build {{default_params}} -Dmachine=arm-ashet-vhc
     {{zig}} build {{default_params}} -Dmachine=arm-qemu-virt
     {{zig}} build {{default_params}} -Dmachine=rv32-qemu-virt
+    {{zig}} build {{default_params}} -Dmachine=rv32-ashet-base
     {{zig}} build {{default_params}} -Dmachine=x86-pc-generic
     {{zig}} build {{default_params}} -Dmachine=x86-hosted-linux
     {{zig}} build {{default_params}} -Dmachine=x86-hosted-windows
@@ -36,7 +40,7 @@ abi-test:
 debug-filter:
     echo "building..."
     {{zig}} build install test
-    
+
     echo "testing..."
     ./zig-out/bin/debug-filter --elf main=../../../zig-out/bin/sermon echo 'main:0x0106da60'
     ./zig-out/bin/debug-filter --elf main=../../../zig-out/bin/sermon echo 'main:0x01071a90'

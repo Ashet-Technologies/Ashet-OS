@@ -1,0 +1,29 @@
+// @file compiler_rt.zig
+
+// @match
+
+pub const panic = if (test_safety)
+    std.debug.FullPanic(std.debug.defaultPanic)
+else
+    std.debug.no_panic;
+
+// @replace
+pub const panic = switch (builtin.os.tag) {
+    // This is the Ashet OS kernel:
+    .freestanding => std.debug.FullPanic(ashet_kernel_panic_wrapper),
+
+    // These are Ashet OS applications:
+    .other => std.debug.no_panic, // TODO: Implement this
+
+    else => if (test_safety)
+        std.debug.FullPanic(std.debug.defaultPanic)
+    else
+        std.debug.no_panic,
+};
+
+extern fn __ashet_os_panic(message_ptr: [*]const u8, message_len: usize, return_address: usize) noreturn;
+
+fn ashet_kernel_panic_wrapper(message: []const u8, return_address: ?usize) noreturn {
+    __ashet_os_panic(message.ptr, message.len, return_address orelse 0);
+}
+// @end

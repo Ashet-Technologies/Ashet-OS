@@ -10,8 +10,8 @@ pub fn build(b: *std.Build) void {
 
     // Options:
     const machine_id = b.option(Machine, "machine", "Selects the machine for which the kernel should be built.") orelse @panic("-Dmachine required!");
-    const optimize = b.standardOptimizeOption(.{ .preferred_optimize_mode = .ReleaseSafe });
-    // const optimize = b.standardOptimizeOption(.{ .preferred_optimize_mode = .ReleaseFast });
+    const optimize = b.standardOptimizeOption(.{ .preferred_optimize_mode = .safe });
+    // const optimize = b.standardOptimizeOption(.{ .preferred_optimize_mode = .fast });
     const validate_mode = b.option(bool, "no-emit-bin", "Disables installing the kernel and makes the build way quicker.") orelse false;
 
     // Target configuration:
@@ -29,9 +29,8 @@ pub fn build(b: *std.Build) void {
     const ashet_fs_dep = b.dependency("ashet_fs", .{});
     const ashet_std_dep = b.dependency("ashet_std", .{});
     const args_dep = b.dependency("args", .{});
-    const network_dep = b.dependency("network", .{});
     const vnc_dep = b.dependency("vnc", .{});
-    const lwip_dep = b.dependency("lwip", .{ .target = kernel_target, .optimize = .ReleaseFast });
+    const lwip_dep = b.dependency("lwip", .{ .target = kernel_target, .optimize = .fast });
     const libc_dep = b.dependency("foundation-libc", .{
         .target = kernel_target,
         .optimize = optimize,
@@ -56,35 +55,7 @@ pub fn build(b: *std.Build) void {
     const turtlefont_dep = b.dependency("turtlefont", .{});
     const ashex_dep = b.dependency("ashex", .{});
     const xcvt_dep = b.dependency("xcvt", .{});
-    const shimizu_dep = b.dependency("shimizu", .{});
-    const wayland_dep = b.dependency("wayland", .{});
-    const wayland_protocols_dep = b.dependency("wayland-protocols", .{});
 
-    const wayland_unstable_dir = shimizu_build.generateProtocolZig(shimizu_dep.builder, shimizu_dep.artifact("shimizu-scanner"), .{
-        .output_directory_name = "wayland-unstable",
-        .source_files = &.{
-            wayland_protocols_dep.path("unstable/xdg-decoration/xdg-decoration-unstable-v1.xml"),
-        },
-        .interface_versions = &.{
-            .{ .interface = "zxdg_decoration_manager_v1", .version = 1 },
-        },
-        .imports = &.{
-            .{ .file = wayland_dep.path("protocol/wayland.xml"), .import_string = "@import(\"core\")" },
-            .{ .file = wayland_protocols_dep.path("stable/xdg-shell/xdg-shell.xml"), .import_string = "@import(\"wayland-protocols\").xdg_shell" },
-        },
-    });
-    const wayland_unstable_module = b.addModule("wayland-unstable", .{
-        .root_source_file = wayland_unstable_dir.output_directory.?.path(b, "root.zig"),
-        .target = kernel_target,
-        .optimize = optimize,
-        .imports = &.{
-            .{ .name = "wire", .module = shimizu_dep.module("wire") },
-            .{ .name = "core", .module = shimizu_dep.module("core") },
-            .{ .name = "wayland-protocols", .module = shimizu_dep.module("wayland-protocols") },
-        },
-    });
-
-    const zigx_dep = b.dependency("zigx", .{});
     const expcard_dep = b.dependency("expcard", .{});
 
     // Modules:
@@ -95,7 +66,6 @@ pub fn build(b: *std.Build) void {
     const ashet_fs_mod = ashet_fs_dep.module("ashet-fs");
     const ashet_std_mod = ashet_std_dep.module("ashet-std");
     const args_mod = args_dep.module("args");
-    const network_mod = network_dep.module("network");
     const vnc_mod = vnc_dep.module("vnc");
     const zfat_mod = zfat_dep.module("zfat");
     const lwip_mod = lwip_dep.module("lwip");
@@ -106,9 +76,6 @@ pub fn build(b: *std.Build) void {
     const turtlefont_mod = turtlefont_dep.module("turtlefont");
     const ashex_mod = ashex_dep.module("ashex");
     const xcvt_mod = xcvt_dep.module("cvt");
-    const shimizu_mod = shimizu_dep.module("shimizu");
-    const wayland_protocols_mod = shimizu_dep.module("wayland-protocols");
-    const zig_mod = zigx_dep.module("x11");
     const expcard_mod = expcard_dep.module("expcard");
 
     // Build:
@@ -133,8 +100,8 @@ pub fn build(b: *std.Build) void {
         const module = b.createModule(.{
             .root_source_file = .{
                 .generated = .{
-                    .file = &write_file_step.generated_directory,
-                    .sub_path = write_file_step.files.items[0].sub_path,
+                    .index = write_file_step.generated_directory,
+                    .sub_path = "machine-info.zig",
                 },
             },
         });
@@ -165,17 +132,23 @@ pub fn build(b: *std.Build) void {
             .{ .name = "cvt", .module = xcvt_mod },
             .{ .name = "expcard", .module = expcard_mod },
 
-            // only required on hosted instances:
-            .{ .name = "network", .module = network_mod },
-            .{ .name = "x11", .module = zig_mod },
-            // .{ .name = "sdl", .module = options.modules.sd
-
             // data
             .{ .name = "splashscreen-256x128.raw", .module = b.createModule(.{ .root_source_file = bootsplash_path }) },
         },
     });
 
     kernel_mod.addImport("lwip", lwip_mod);
+    var lwip_c: @import("translate_c").Translator = .init(b.dependency("translate_c", .{}), .{
+        .c_source_file = b.path("components/network/bindings.h"),
+        .target = kernel_target,
+        .optimize = .fast,
+        .link_libc = false,
+    });
+    lwip_c.addIncludePath(lwip_dep.builder.dependency("lwip", .{}).path("src/include"));
+    lwip_c.addIncludePath(b.path("components/network/include"));
+    lwip_c.addIncludePath(libc_dep.artifact("foundation").getEmittedIncludeTree());
+    kernel_mod.addImport("lwip-c", lwip_c.mod);
+
     kernel_mod.addIncludePath(b.path("components/network/include"));
     lwip_mod.addIncludePath(b.path("components/network/include"));
     for (lwip_mod.include_dirs.items) |dir| {
@@ -184,10 +157,10 @@ pub fn build(b: *std.Build) void {
 
     if (machine_id == .@"arm-ashet-hc") {
         const regz_dep = b.dependency("regz", .{
-            .optimize = .ReleaseSafe,
+            .optimize = .safe,
         });
         const propan_dep = b.dependency("propan", .{
-            .optimize = .ReleaseSafe,
+            .optimize = .safe,
         });
 
         const propan_exe = propan_dep.artifact("propan");
@@ -223,15 +196,26 @@ pub fn build(b: *std.Build) void {
 
         kernel_mod.addImport("rp2350", rp2350_mod);
 
-        const hal_dep = b.dependency("rp2xxx-hal", .{});
+        // const hal_dep = b.dependency("rp2xxx-hal", .{});
+
+        const hal_dep = b.dependency("mz_port_raspberrypi_rp2xxx", .{});
 
         const hal_mod = b.createModule(.{
-            .root_source_file = hal_dep.path("hal.zig"),
+            .root_source_file = hal_dep.path("src/hal.zig"),
             .imports = &.{
                 .{ .name = "microzig", .module = microzig_shim_mod },
                 .{ .name = "bounded-array", .module = microzig_shim_mod },
+                .{ .name = "ashet-std", .module = ashet_std_mod },
             },
         });
+
+        // var pio_test_c: @import("translate_c").Translator = .init(b.dependency("translate_c", .{}), .{
+        //     .c_source_file = hal_dep.path("hal/pio/assembler/comparison_tests.h"),
+        //     .target = kernel_target,
+        //     .optimize = .debug,
+        // });
+        // pio_test_c.addIncludePath(hal_dep.path("hal/pio/assembler"));
+        // hal_mod.addImport("pio-test-c", pio_test_c.mod);
 
         microzig_shim_mod.addImport("rp2350-chip", rp2350_mod);
         microzig_shim_mod.addImport("rp2350-hal", hal_mod);
@@ -261,7 +245,7 @@ pub fn build(b: *std.Build) void {
         }),
     });
 
-    if (machine_id == .@"arm-ashet-hc" and optimize == .Debug) {
+    if (machine_id == .@"arm-ashet-hc" and optimize == .debug) {
         std.debug.print("arm-ashet-hc has no C sanitization enabled in Debug mode!\nSee https://github.com/ziglang/zig/issues/23052 and https://github.com/ziglang/zig/issues/23216 for more details!\n", .{});
         kernel_exe.root_module.sanitize_c = .off;
     }
@@ -271,7 +255,7 @@ pub fn build(b: *std.Build) void {
         kernel_exe.lto = .none;
     }
 
-    kernel_exe.step.dependOn(machine_info_module.root_source_file.?.generated.file.step);
+    machine_info_module.root_source_file.?.addStepDependencies(&kernel_exe.step);
     kernel_exe.root_module.addImport("kernel", kernel_mod);
 
     // TODO(fqu): kernel_exe.root_module.code_model = .small;
@@ -280,7 +264,7 @@ pub fn build(b: *std.Build) void {
     kernel_exe.root_module.single_threaded = !machine_id.is_hosted();
     kernel_exe.root_module.omit_frame_pointer = false;
     kernel_exe.root_module.strip = false; // never strip debug info
-    if (optimize == .Debug) {
+    if (optimize == .debug) {
         // we always want frame pointers in debug build!
         kernel_exe.root_module.omit_frame_pointer = false;
     }
@@ -288,7 +272,7 @@ pub fn build(b: *std.Build) void {
     kernel_exe.setLinkerScript(b.path(machine_config.linker_script));
 
     // for (options.platforms.include_paths.get(machine_spec.platform).items) |path| {
-    //     kernel_exe.addSystemIncludePath(path);
+    //     kernel_exe.root_module.addSystemIncludePath(path);
     // }
 
     _ = platform_config;
@@ -299,12 +283,45 @@ pub fn build(b: *std.Build) void {
         //     .search_strategy = .mode_first,
         // });
 
-        kernel_mod.addImport("shimizu", shimizu_mod);
-        kernel_mod.addImport("wayland-protocols", wayland_protocols_mod);
-        kernel_mod.addImport("wayland-unstable", wayland_unstable_module);
+        if (machine_id == .@"x86-hosted-linux") {
+            const zigx_dep = b.dependency("zigx", .{});
+            kernel_mod.addImport("x11", zigx_dep.module("x11"));
+
+            const shimizu_dep = b.dependency("shimizu", .{ .target = kernel_target, .optimize = optimize });
+            const wayland_dep = b.dependency("wayland", .{});
+            const wayland_protocols_dep = b.dependency("wayland-protocols", .{});
+
+            const wayland_unstable_dir = shimizu_build.generateProtocolZig(b, shimizu_dep.artifact("shimizu-scanner"), .{
+                .output_directory_name = "wayland-unstable",
+                .source_files = &.{
+                    wayland_protocols_dep.path("unstable/xdg-decoration/xdg-decoration-unstable-v1.xml"),
+                },
+                .interface_versions = &.{
+                    .{ .interface = "zxdg_decoration_manager_v1", .version = 1 },
+                },
+                .imports = &.{
+                    .{ .file = wayland_dep.path("protocol/wayland.xml"), .import_string = "@import(\"core\")" },
+                    .{ .file = wayland_protocols_dep.path("stable/xdg-shell/xdg-shell.xml"), .import_string = "@import(\"wayland-protocols\").xdg_shell" },
+                },
+            });
+            const wayland_unstable_module = b.createModule(.{
+                .root_source_file = wayland_unstable_dir.output_directory.?.path(b, "root.zig"),
+                .target = kernel_target,
+                .optimize = optimize,
+                .imports = &.{
+                    .{ .name = "wire", .module = shimizu_dep.module("wire") },
+                    .{ .name = "core", .module = shimizu_dep.module("core") },
+                    .{ .name = "wayland-protocols", .module = shimizu_dep.module("wayland-protocols") },
+                },
+            });
+
+            kernel_mod.addImport("shimizu", shimizu_dep.module("shimizu"));
+            kernel_mod.addImport("wayland-protocols", shimizu_dep.module("wayland-protocols"));
+            kernel_mod.addImport("wayland-unstable", wayland_unstable_module);
+        }
 
         kernel_exe.linkage = .static;
-        kernel_exe.linkLibC();
+        kernel_exe.root_module.link_libc = true;
     } else {
         const libc = libc_dep.artifact("foundation");
 
@@ -313,7 +330,7 @@ pub fn build(b: *std.Build) void {
             .root_module = b.createModule(.{
                 .root_source_file = b.path("build-utils/genfile.zig"),
                 .target = b.graph.host,
-                .optimize = .Debug,
+                .optimize = .debug,
             }),
         });
 
@@ -324,41 +341,14 @@ pub fn build(b: *std.Build) void {
         gen_libc_txt.addArg("msvc_lib_dir=");
         gen_libc_txt.addArg("kernel32_lib_dir=");
         gen_libc_txt.addArg("gcc_dir=");
+        gen_libc_txt.addArg("darwin_sdk_dir=");
 
-        const libc_txt_path = gen_libc_txt.captureStdOut();
+        const libc_txt_path = gen_libc_txt.captureStdOut(.{});
 
         kernel_exe.setLibCFile(libc_txt_path);
-        kernel_exe.linkLibC();
+        kernel_exe.root_module.link_libc = true;
 
-        kernel_exe.linkLibrary(libc);
-    }
-
-    // Create a patched version of the stdlib
-    {
-        const create_derivation_exe = b.addExecutable(.{
-            .name = "create-derivation",
-            .root_module = b.createModule(.{
-                .root_source_file = b.path("build-utils/create-derivation.zig"),
-                .target = b.graph.host,
-                .optimize = .ReleaseSafe,
-            }),
-        });
-
-        const create_derivation_run = b.addRunArtifact(create_derivation_exe);
-
-        create_derivation_run.addPrefixedDirectoryArg("--source=", .{ .cwd_relative = b.graph.zig_lib_directory.path.? });
-        const patched_zig_lib_dir = create_derivation_run.addPrefixedOutputDirectoryArg("--output=", "ashet-lib");
-
-        create_derivation_run.addPrefixedFileArg("--patch=", b.path("std_patches/0000-compiler_rt_common.zpatch"));
-
-        kernel_exe.zig_lib_dir = patched_zig_lib_dir.dupe(b);
-        patched_zig_lib_dir.addStepDependencies(&kernel_exe.step);
-
-        b.installDirectory(.{
-            .source_dir = patched_zig_lib_dir,
-            .install_dir = .lib,
-            .install_subdir = ".",
-        });
+        kernel_exe.root_module.linkLibrary(libc);
     }
 
     {
@@ -391,7 +381,7 @@ fn constructTargetQuery(spec: std.Target.Query) std.Target.Query {
     var base: std.Target.Query = spec;
 
     if (base.os_tag == null) {
-        std.debug.assert(base.dynamic_linker.len == 0);
+        std.debug.assert(base.dynamic_linker == null);
         std.debug.assert(base.ofmt == null);
         base.os_tag = .freestanding;
         base.ofmt = .elf;
@@ -542,6 +532,7 @@ const generic_rv32: std.Target.Query = .{
         .i, // integer
         .m, // multiplication
         .c, // compressed
+        .a, // TODO: Should be dropped once https://codeberg.org/ziglang/zig/issues/37899 is resolved.
         .zbb, // bit instructions
         .zicsr, // control registers
         // .reserve_x4, // Don't allow LLVM to use the "tp" register. We want that for our own purposes
@@ -556,6 +547,7 @@ const baseline_rv32: std.Target.Query = .{
         .i, // integer
         .m, // multiplication
         .c, // compressed
+        .a, // TODO: Should be dropped once https://codeberg.org/ziglang/zig/issues/37899 is resolved.
         // .zbb, // bit instructions
         // .zicsr, // control registers
         // .reserve_x4, // Don't allow LLVM to use the "tp" register. We want that for our own purposes
