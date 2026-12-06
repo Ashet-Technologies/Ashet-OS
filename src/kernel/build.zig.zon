@@ -94,8 +94,8 @@
 
         // Wayland Support
         .shimizu = .{
-            .url = "git+https://codeberg.org/Der_Teufel/shimizu.git?ref=0.17.x#dbc98d118b8f55bea733e031e7f4f79a5da6d741",
-            .hash = "shimizu-0.2.0-dev-irfMUegvBACgiEYtbwUw4w1f7rZfUjJPAyFHvBelC_uF",
+            .url = "git+https://github.com/Ashet-Technologies/shimizu?ref=main#5f950a08bdf848ac3e091947b225e36026864296",
+            .hash = "shimizu-0.2.0-dev-6iemxtzlBACSCBPxUXrThI0wmGvSHWSnUjXpDDg4TP4f",
         },
         .wayland = .{
             .url = "https://gitlab.freedesktop.org/wayland/wayland/-/archive/1.23.1/wayland-1.23.1.tar.gz",
@@ -108,8 +108,8 @@
 
         // X11 Support
         .zigx = .{
-            .url = "git+https://github.com/Ashet-Technologies/zigx.git?ref=0.17-dev#4f8ac111482e0ea752d7376cb6652a1d71522714",
-            .hash = "x11-0.0.0-yWuw5mbHDQDusXwbgKlRp5Fh7xyQ2HuiH61O5xxW1k-7",
+            .url = "git+https://github.com/Ashet-Technologies/zigx.git?ref=master#c8d8264e30f7aa5a7ce25a1ca8aaba11289dce31",
+            .hash = "x11-0.0.0-wmbHr-LTDQCoTZLN8igd7VwigEjH47i6InSSbD6hLO_J",
         },
 
         // External tooling:

@@ -44,6 +44,7 @@ swap_chain: shimizu.posix.ShmSwapChain,
 // state to keep track of while rendering
 frame_count: u32 = 0,
 should_render: bool = true,
+surface_configured: bool = false,
 running: bool = true,
 
 // devices:
@@ -70,14 +71,14 @@ pub fn init(
         .screen = try .init(width, height),
         // .input = ashet.drivers.input.Host_SDL_Input.init(),
 
-        .window_width = @max(1, initial_scale) * width,
-        .window_height = @max(1, initial_scale) * height,
+        .window_width = @as(u31, @max(1, initial_scale)) * width,
+        .window_height = @as(u31, @max(1, initial_scale)) * height,
 
         .connection = undefined,
         .wl_surface = undefined,
         .xdg_surface = undefined,
         .xdg_toplevel = undefined,
-        .xdg_decorations_manager = undefined,
+        .xdg_decorations_manager = null,
         .wl_compositor = undefined,
         .xdg_wm_base = undefined,
         .wl_shm = undefined,
@@ -130,16 +131,14 @@ pub fn init(
 
     try server.wl_surface.commit(connection);
 
-    var surface_configured = false;
-
     try connection.setEventListener(
         server.xdg_surface,
         *bool,
         onXdgSurfaceEvent,
-        &surface_configured,
+        &server.surface_configured,
     );
 
-    while (!surface_configured) {
+    while (!server.surface_configured) {
         try server.connection.recv();
     }
 

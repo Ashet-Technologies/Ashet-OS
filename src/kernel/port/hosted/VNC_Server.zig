@@ -40,6 +40,7 @@ pub fn init(
         .screen = try ashet.drivers.video.Host_VNC_Output.init(width, height),
         .input = ashet.drivers.input.Host_VNC_Input.init(),
     };
+    server.screen.on_flush = notify_flush;
 
     const accept_thread = try std.Thread.spawn(.{}, connection_handler, .{server});
     accept_thread.detach();
@@ -162,7 +163,8 @@ const Session_State = struct {
 
 /// Notifies the VNC_Server of a flush event of the screen device.
 /// This allows us to hold back incremental updates until new content arrives.
-pub fn notify_flush(vd: *VNC_Server) void {
+fn notify_flush(screen: *ashet.drivers.video.Host_VNC_Output) void {
+    const vd: *VNC_Server = @fieldParentPtr("screen", screen);
     vd.session_lock.lockUncancelable(ashet.platform.hosted.io());
     defer vd.session_lock.unlock(ashet.platform.hosted.io());
 

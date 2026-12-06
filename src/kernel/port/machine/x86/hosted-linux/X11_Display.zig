@@ -20,8 +20,8 @@ index: usize,
 // x11 stuff:
 socket_read_buffer: []u8,
 socket_write_buffer: []u8,
-socket_reader: x11.Stream15.Reader,
-socket_writer: x11.Stream15.Writer,
+socket_reader: std.Io.net.Stream.Reader,
+socket_writer: std.Io.net.Stream.Writer,
 source: x11.Source,
 sink: x11.RequestSink,
 setup: x11.Setup,
@@ -48,8 +48,7 @@ pub fn init(
     window_width: u16,
     window_height: u16,
 ) !*X11_Display {
-    x11.host_runtime.io = ashet.platform.hosted.io();
-    x11.host_runtime.environ = ashet.platform.hosted.process_init.environ_map;
+    const io = ashet.platform.hosted.io();
     try x11.wsaStartup();
 
     const server = try allocator.create(X11_Display);
@@ -62,12 +61,12 @@ pub fn init(
     const socket_write_buffer = try allocator.alloc(u8, io_buffer_size);
     errdefer allocator.free(socket_write_buffer);
 
-    var socket_reader, const used_auth = try x11.draft.connect(socket_read_buffer);
-    errdefer x11.disconnect(socket_reader.getStream());
+    var socket_reader, const used_auth = try x11.draft.connect(io, ashet.platform.hosted.process_init.environ_map, socket_read_buffer);
+    errdefer x11.disconnect(socket_reader.stream, io);
     _ = used_auth;
 
-    const setup = try x11.readSetupSuccess(socket_reader.interface());
-    var setup_source = x11.Source.initFinishSetup(socket_reader.interface(), &setup);
+    const setup = try x11.readSetupSuccess(&socket_reader.interface);
+    var setup_source = x11.Source.initFinishSetup(&socket_reader.interface, &setup);
     const screen = try x11.draft.readSetupDynamic(&setup_source, &setup, .{}) orelse {
         logger.err("no screen?", .{});
         std.process.exit(0xff);
@@ -78,7 +77,7 @@ pub fn init(
         std.process.exit(0xff);
     };
 
-    const socket_writer = x11.socketWriter(socket_reader.getStream(), socket_write_buffer);
+    const socket_writer = x11.socketWriter(socket_reader.stream, io, socket_write_buffer);
 
     const put_image_chunk_height: u16 = blk: {
         const static_overhead = x11.put_image.getLen(0);
@@ -122,7 +121,7 @@ pub fn init(
         .window_id = .none,
         .bg_gc_id = .none,
     };
-    server.source = x11.Source.initAfterSetup(server.socket_reader.interface());
+    server.source = x11.Source.initAfterSetup(&server.socket_reader.interface);
     server.sink = .{ .writer = &server.socket_writer.interface };
 
     @memset(server.screen.frontbuffer, ashet.abi.Color.blue);
@@ -202,7 +201,7 @@ pub fn process_events(server: *X11_Display) !void {
 
             var pfd: [1]std.posix.pollfd = .{
                 .{
-                    .fd = server.socket_reader.getStream().socket.handle,
+                    .fd = server.socket_reader.stream.socket.handle,
                     .events = std.posix.POLL.IN,
                     .revents = 0,
                 },
