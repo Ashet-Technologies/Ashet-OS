@@ -1,5 +1,4 @@
 const std = @import("std");
-const builtin = @import("builtin");
 
 /// A non-thread-safe ring buffer implementation
 pub fn RingBuffer(comptime T: type, comptime cap: comptime_int) type {
@@ -193,21 +192,19 @@ test RingBuffer {
 }
 
 test "RingBufferFuzzer" {
-    if (builtin.zig_version.minor < 14)
-        return error.ZigSkipTest;
-
-    try std.testing.fuzz({}, fuzz_ring_buffer, .{});
+    // Each pair continues the stream, then chooses push (1) or pull (0).
+    const push_twice_then_pull_twice = "\x00\x01\x00\x01\x00\x00\x00\x00";
+    try std.testing.fuzz({}, fuzz_ring_buffer, .{ .corpus = &.{push_twice_then_pull_twice} });
 }
 
-fn fuzz_ring_buffer(ctx: void, input: []const u8) anyerror!void {
-    _ = ctx;
+fn fuzz_ring_buffer(_: void, smith: *std.testing.Smith) anyerror!void {
     var buffer = RingBuffer(u64, 16){};
 
     var next_push_item: u64 = 0;
     var next_pop_item: u64 = 0;
 
-    for (input) |cmd| {
-        if (cmd < 0x80) {
+    while (!smith.eosWeightedSimple(63, 1)) {
+        if (smith.value(bool)) {
             next_push_item += 1;
             buffer.push(next_push_item);
         } else {
