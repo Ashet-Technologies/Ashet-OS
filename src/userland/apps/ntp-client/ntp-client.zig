@@ -11,11 +11,6 @@
 const std = @import("std");
 const ashet = @import("ashet");
 
-pub const std_options = ashet.core.std_options;
-pub const panic = ashet.core.panic;
-comptime {
-    _ = ashet.core;
-}
 // TODO: Resolve "pool.ntp.org" as soon as we have proper DNS support!
 // A pool.ntp.org. 2m06s   131.188.3.221
 // A pool.ntp.org. 2m06s   141.95.53.20
@@ -37,12 +32,12 @@ pub fn main() !void {
 
     // Send NTP request:
     {
-        var stream = std.io.fixedBufferStream(&buffer);
-        try stream.writer().writeStructEndian(request, .big);
+        var stream: std.Io.Writer = .fixed(&buffer);
+        try stream.writeStruct(request, .big);
 
         _ = try socket.sendTo(
             ashet.net.EndPoint.new(ntp_server, ntp_port),
-            stream.getWritten(),
+            stream.buffered(),
         );
     }
 
@@ -50,8 +45,8 @@ pub fn main() !void {
         var ep: ashet.net.EndPoint = undefined;
         const len = try socket.receiveFrom(&ep, &buffer);
         if (len > 0) {
-            var stream = std.io.fixedBufferStream(buffer[0..len]);
-            const response: NtpHeader = try stream.reader().readStructEndian(NtpHeader, .big);
+            var stream: std.Io.Reader = .fixed(buffer[0..len]);
+            const response: NtpHeader = try stream.takeStruct(NtpHeader, .big);
 
             std.log.info("NTP Response:", .{});
             std.log.info("  flags > version        = {}", .{response.flags.version});

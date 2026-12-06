@@ -1,0 +1,12 @@
+.{
+    .name = .std_fork,
+    .version = "0.1.0",
+    .fingerprint = 0xec532f122a601e04,
+    .minimum_zig_version = "0.17.1",
+    .paths = .{
+        "build.zig",
+        "build.zig.zon",
+        "create-derivation.zig",
+        "patches",
+    },
+}

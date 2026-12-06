@@ -3,7 +3,7 @@ const rp2350 = @import("rp2350-hal");
 
 const ChunkingWriter = @This();
 
-const Error = rp2350.uart.UART.Writer.Error;
+const Error = rp2350.uart.TransmitError;
 
 pub const chunk_size = 50;
 
@@ -49,11 +49,11 @@ fn write(cw: *ChunkingWriter, all_data: []const u8) std.Io.Writer.Error!void {
         const written = @min(data.len, remaining);
         cw.offset += written;
 
-        cw.uart.write_blocking(data[0..written], .no_deadline) catch |err| switch (err) {
+        _ = cw.uart.write_blocking(data[0..written], .no_deadline) catch |err| switch (err) {
             error.Timeout => unreachable,
         };
         if (cw.offset == chunk_size) {
-            cw.uart.write_blocking("\r> ", .no_deadline) catch |err| switch (err) {
+            _ = cw.uart.write_blocking("\r> ", .no_deadline) catch |err| switch (err) {
                 error.Timeout => unreachable,
             };
             cw.offset = 0;

@@ -10,65 +10,7 @@ pub const input = @import("libashet/input.zig");
 pub const gui = @import("libashet/gui.zig");
 pub const video = @import("libashet/video.zig");
 
-pub const is_hosted = builtin.is_test or (builtin.target.os.tag != .other and builtin.target.os.tag != .freestanding);
-
-// comptime {
-//     TODO:
-//     if (builtin.target.os.tag == .freestanding) {
-//         @compileError("OS tag '.freestanding' is legacy code and must not be used anymore. Apps now have to be compiled with OS tag '.other!'");
-//     }
-// }
-
-fn _start() callconv(.c) u32 {
-    const res = @import("root").main();
-    const Res = @TypeOf(res);
-
-    if (@typeInfo(Res) == .error_union) {
-        if (res) |unwrapped_res| {
-            const UnwrappedRes = @TypeOf(unwrapped_res);
-
-            if (UnwrappedRes == u32) {
-                return unwrapped_res;
-            } else if (UnwrappedRes == void) {
-                return @intFromEnum(abi.process.ExitCode.success);
-            } else {
-                @compileError("Return type of main must either be void, u32 or an error union that unwraps to void or u32!");
-            }
-        } else |err| {
-            std.log.err("main() returned the following error code: {s}", .{@errorName(err)});
-            return @intFromEnum(abi.process.ExitCode.failure);
-        }
-    } else if (Res == u32) {
-        return res;
-    } else if (Res == void) {
-        return @intFromEnum(abi.process.ExitCode.success);
-    } else {
-        @compileError("Return type of main must either be void, u32 or an error union that unwraps to void or u32!");
-    }
-
-    unreachable;
-}
-
-fn log_app_message(
-    comptime message_level: std.log.Level,
-    comptime scope: @Type(.enum_literal),
-    comptime format: []const u8,
-    args: anytype,
-) void {
-    const level_txt = comptime message_level.asText();
-    const prefix2 = if (scope == .default) ": " else "(" ++ @tagName(scope) ++ "): ";
-
-    const writer = process.debug.LogWriter{
-        .context = switch (message_level) {
-            .debug => .debug,
-            .err => .err,
-            .info => .notice,
-            .warn => .warn,
-        },
-    };
-
-    writer.print(level_txt ++ prefix2 ++ format ++ "\r\n", args) catch unreachable;
-}
+// pub const is_hosted = builtin.is_test or (builtin.target.os.tag != .ashetos and builtin.target.os.tag != .freestanding);
 
 const GenericError = error{
     Unexpected,
@@ -77,21 +19,6 @@ const GenericError = error{
 
 pub const core = struct {
     var nested_panic: bool = false;
-
-    comptime {
-        if (!is_hosted) {
-            if (@hasDecl(@import("root"), "main")) {
-                @export(&_start, .{
-                    .linkage = .strong,
-                    .name = "_start",
-                });
-            }
-        }
-    }
-
-    pub const std_options = std.Options{
-        .logFn = log_app_message,
-    };
 
     fn write_panic_text(text: []const u8) void {
         process.debug.write_log(.critical, text);
@@ -120,9 +47,9 @@ pub const core = struct {
             write_panic_text(std.fmt.bufPrint(&buf, "return address: {s}:0x{X:0>8}\n", .{ proc_name, return_address - base_address }) catch "return address: ???\n");
         }
 
-        if (@import("builtin").mode == .Debug) {
+        if (@import("builtin").mode == .debug) {
             write_panic_text("stack trace:\n");
-            var iter = std.debug.StackIterator.init(null, null);
+            var iter = @import("ashet-std").StackIterator.init(null, null);
             while (iter.next()) |item| {
                 var buf: [64]u8 = undefined;
                 write_panic_text(std.fmt.bufPrint(&buf, "- {s}:0x{X:0>8}\n", .{ proc_name, item - base_address }) catch "- ???\n");
@@ -148,7 +75,7 @@ pub const core = struct {
             }
         }
 
-        if (@import("builtin").mode == .Debug) {
+        if (@import("builtin").mode == .debug) {
             write_panic_text("breakpoint.\n");
             process.debug.breakpoint();
         }
@@ -220,7 +147,7 @@ pub const process = struct {
         fn globalAlloc(ctx: *anyopaque, len: usize, ptr_align: std.mem.Alignment, ret_addr: usize) ?[*]u8 {
             _ = ctx;
             _ = ret_addr;
-            return abi.process.memory.allocate(len, @intFromEnum(ptr_align)) catch return null;
+            return abi.process.memory.allocate(len, @backingInt(ptr_align)) catch return null;
         }
 
         /// Attempt to expand or shrink memory in place. `buf.len` must equal the
@@ -270,21 +197,16 @@ pub const process = struct {
         fn globalFree(ctx: *anyopaque, buf: []u8, buf_align: std.mem.Alignment, ret_addr: usize) void {
             _ = ctx;
             _ = ret_addr;
-            return abi.process.memory.release(buf, @intFromEnum(buf_align));
+            return abi.process.memory.release(buf, @backingInt(buf_align));
         }
     };
 
     pub const debug = struct {
-        pub const WriteError = error{};
-        pub const LogWriter = std.Io.GenericWriter(abi.LogLevel, WriteError, _write_log);
+        pub const WriteError = std.os.ashet.LogWriter.WriteError;
+        pub const LogWriter = std.os.ashet.LogWriter;
 
         pub fn log_writer(log_level: abi.LogLevel) LogWriter {
-            return .{ .context = log_level };
-        }
-
-        fn _write_log(log_level: abi.LogLevel, message: []const u8) WriteError!usize {
-            write_log(log_level, message);
-            return message.len;
+            return .{ .context = @fromBackingInt(@backingInt(log_level)) };
         }
 
         pub fn write_log(log_level: abi.LogLevel, message: []const u8) void {
@@ -325,23 +247,7 @@ pub const overlapped = struct {
     fn Awaited_Events_Enum(comptime Events: type) type {
         const info = @typeInfo(Events).@"struct";
 
-        var items: [info.fields.len]std.builtin.Type.EnumField = undefined;
-        for (&items, info.fields, 0..) |*enum_field, struct_field, i| {
-            enum_field.* = .{
-                .name = struct_field.name,
-                .value = i,
-            };
-        }
-        const EventEnum = @Type(.{
-            .@"enum" = .{
-                .tag_type = u32,
-                .fields = &items,
-                .decls = &.{},
-                .is_exhaustive = true,
-            },
-        });
-
-        return EventEnum;
+        return @Enum(u32, .exhaustive, info.field_names, &std.simd.iota(u32, info.field_names.len));
     }
 
     fn Awaited_Events_Set(comptime Events: type) type {
@@ -355,12 +261,12 @@ pub const overlapped = struct {
         const Events = @TypeOf(events);
         const info = @typeInfo(Events).@"struct";
 
-        if (info.fields.len == 0)
+        if (info.field_names.len == 0)
             @compileError("Must await at least one event!");
 
-        var completed: [info.fields.len]?*ARC = undefined;
-        inline for (&completed, info.fields) |*event, field| {
-            const value = @field(events, field.name);
+        var completed: [info.field_names.len]?*ARC = undefined;
+        inline for (&completed, info.field_names) |*event, field| {
+            const value = @field(events, field);
             event.* = if (@TypeOf(value) == *ARC)
                 value
             else
@@ -369,10 +275,10 @@ pub const overlapped = struct {
 
         const count = try await_completion_of(&completed);
 
-        var set = Awaited_Events_Set(Events).initEmpty();
+        var set = Awaited_Events_Set(Events).empty;
         for (completed, 0..) |arc, i| {
             if (arc != null)
-                set.insert(@enumFromInt(i));
+                set.insert(@fromBackingInt(@intCast(i)));
         }
         std.debug.assert(set.count() == count);
         return set;

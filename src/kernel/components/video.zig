@@ -487,14 +487,14 @@ pub fn enumerate(maybe_ids: ?[]OutputID) usize {
     if (maybe_ids) |ids| {
         const count = @min(ids.len, video_outputs.len);
         for (ids, 0..count) |*id, index| {
-            id.* = @enumFromInt(@as(u8, @intCast(index)));
+            id.* = @fromBackingInt(@intCast(index));
         }
     }
     return video_outputs.len;
 }
 
 pub fn acquire_output(output_id: OutputID) error{ InvalidId, OutputInUse }!*Output {
-    const index = @intFromEnum(output_id);
+    const index = @backingInt(output_id);
     if (index >= video_outputs.len)
         return error.InvalidId;
     const output = &video_outputs[index];

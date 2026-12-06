@@ -1,12 +1,6 @@
 const std = @import("std");
 const ashet = @import("ashet");
 
-pub const std_options = ashet.core.std_options;
-pub const panic = ashet.core.panic;
-comptime {
-    _ = ashet.core;
-}
-
 const Point = ashet.abi.Point;
 const Color = ashet.abi.Color;
 
@@ -249,8 +243,8 @@ fn dec_row(in: u8) u8 {
 }
 
 const ColorRowCol = packed struct(u8) {
-    const Row = std.meta.Int(.unsigned, std.math.log2_int(u8, color_per_row));
-    const Column = std.meta.Int(.unsigned, std.math.log2_int(u8, color_per_column));
+    const Row = @Int(.unsigned, std.math.log2_int(u8, color_per_row));
+    const Column = @Int(.unsigned, std.math.log2_int(u8, color_per_column));
 
     row: Row,
     column: Column,

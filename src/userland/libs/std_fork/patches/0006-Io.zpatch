@@ -1,0 +1,43 @@
+// @file std/Io.zig
+
+// @match
+pub const Threaded = @import("Io/Threaded.zig");
+
+pub const fiber = @import("Io/fiber.zig");
+pub const Evented = if (fiber.supported) switch (builtin.os.tag) {
+    .linux => Uring,
+    .dragonfly, .freebsd, .netbsd, .openbsd => Kqueue,
+    .driverkit, .ios, .maccatalyst, .macos, .tvos, .visionos, .watchos => Dispatch,
+    else => void,
+} else void; // context-switching code not implemented yet
+// @replace
+
+// @end
+// @match
+test {
+    _ = net;
+    _ = File;
+    _ = Dir;
+    _ = Reader;
+    _ = Writer;
+    _ = Evented;
+    _ = Threaded;
+    _ = RwLock;
+    _ = Semaphore;
+    _ = @import("Io/test.zig");
+}
+
+// @replace
+test {
+    _ = net;
+    _ = File;
+    _ = Dir;
+    _ = Reader;
+    _ = Writer;
+    // _ = Evented;
+    // _ = Threaded;
+    _ = RwLock;
+    _ = Semaphore;
+    _ = @import("Io/test.zig");
+}
+// @end

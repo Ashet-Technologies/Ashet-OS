@@ -1,0 +1,19 @@
+// @file std/start.zig
+
+// @match
+            .psx,
+            .psp,
+            .vita,
+            => {},
+            else => if (!@hasDecl(root, start_sym_name)) @export(&_start, .{ .name = start_sym_name }),
+// @replace
+            .psx,
+            .psp,
+            .vita,
+            => {},
+
+            .ashetos,
+            => @export(&std.os.ashet._start, .{ .name = start_sym_name }),
+
+            else => if (!@hasDecl(root, start_sym_name)) @export(&_start, .{ .name = start_sym_name }),
+// @end

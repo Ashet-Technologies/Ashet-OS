@@ -12,12 +12,6 @@ const types = @import("types.zig");
 const drawing_mod = @import("drawing.zig");
 const keyrepeat_mod = @import("keyrepeat.zig");
 
-pub const std_options = ashet.core.std_options;
-pub const panic = ashet.core.panic;
-comptime {
-    _ = ashet.core;
-}
-
 const Size = ashet.abi.Size;
 const Piece = types.Piece;
 const Drawing = drawing_mod.Drawing;
