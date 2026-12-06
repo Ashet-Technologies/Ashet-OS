@@ -1,0 +1,37 @@
+// @file std/log.zig
+
+// @match
+pub fn defaultLog(
+    comptime level: Level,
+    comptime scope: @EnumLiteral(),
+    comptime format: []const u8,
+    args: anytype,
+) void {
+    const io = std.Options.debug_io;
+    const prev = io.swapCancelProtection(.blocked);
+    defer _ = io.swapCancelProtection(prev);
+    var buffer: [64]u8 = undefined;
+    const stderr = std.debug.lockStderr(&buffer).terminal();
+    defer std.debug.unlockStderr();
+    return defaultLogFileTerminal(level, scope, format, args, stderr) catch {};
+}
+// @replace
+pub fn defaultLog(
+    comptime level: Level,
+    comptime scope: @EnumLiteral(),
+    comptime format: []const u8,
+    args: anytype,
+) void {
+    if (builtin.os.tag == .ashetos) {
+        return std.os.ashet.defaultLog(level, scope, format, args);
+    } else {
+        const io = std.Options.debug_io;
+        const prev = io.swapCancelProtection(.blocked);
+        defer _ = io.swapCancelProtection(prev);
+        var buffer: [64]u8 = undefined;
+        const stderr = std.debug.lockStderr(&buffer).terminal();
+        defer std.debug.unlockStderr();
+        return defaultLogFileTerminal(level, scope, format, args, stderr) catch {};
+    }
+}
+// @end

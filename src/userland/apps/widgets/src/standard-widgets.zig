@@ -4,12 +4,6 @@ const generated_widgets = @import("generated_widgets");
 
 const draw_lib = @import("draw.zig");
 
-pub const std_options = ashet.core.std_options;
-pub const panic = ashet.core.panic;
-comptime {
-    _ = ashet.core;
-}
-
 const abi = ashet.abi;
 const Size = abi.Size;
 const Point = abi.Point;

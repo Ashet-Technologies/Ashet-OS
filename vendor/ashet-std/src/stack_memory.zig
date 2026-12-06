@@ -92,7 +92,10 @@ pub fn load(ma: *MemoryAccessor, comptime Type: type, address: usize) ?Type {
 
 pub fn isValidMemory(address: usize) bool {
     // We are unable to determine validity of memory for freestanding targets
-    if (native_os == .freestanding or native_os == .other or native_os == .uefi) return true;
+    switch (native_os) {
+        .ashetos, .freestanding, .other, .uefi => return true,
+        else => {},
+    }
 
     const page_size = std.heap.pageSize();
     const aligned_address = address & ~(page_size - 1);

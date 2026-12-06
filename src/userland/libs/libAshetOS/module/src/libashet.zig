@@ -10,65 +10,7 @@ pub const input = @import("libashet/input.zig");
 pub const gui = @import("libashet/gui.zig");
 pub const video = @import("libashet/video.zig");
 
-pub const is_hosted = builtin.is_test or (builtin.target.os.tag != .other and builtin.target.os.tag != .freestanding);
-
-// comptime {
-//     TODO:
-//     if (builtin.target.os.tag == .freestanding) {
-//         @compileError("OS tag '.freestanding' is legacy code and must not be used anymore. Apps now have to be compiled with OS tag '.other!'");
-//     }
-// }
-
-fn _start() callconv(.c) u32 {
-    const res = @import("root").main();
-    const Res = @TypeOf(res);
-
-    if (@typeInfo(Res) == .error_union) {
-        if (res) |unwrapped_res| {
-            const UnwrappedRes = @TypeOf(unwrapped_res);
-
-            if (UnwrappedRes == u32) {
-                return unwrapped_res;
-            } else if (UnwrappedRes == void) {
-                return @intFromEnum(abi.process.ExitCode.success);
-            } else {
-                @compileError("Return type of main must either be void, u32 or an error union that unwraps to void or u32!");
-            }
-        } else |err| {
-            std.log.err("main() returned the following error code: {s}", .{@errorName(err)});
-            return @intFromEnum(abi.process.ExitCode.failure);
-        }
-    } else if (Res == u32) {
-        return res;
-    } else if (Res == void) {
-        return @intFromEnum(abi.process.ExitCode.success);
-    } else {
-        @compileError("Return type of main must either be void, u32 or an error union that unwraps to void or u32!");
-    }
-
-    unreachable;
-}
-
-fn log_app_message(
-    comptime message_level: std.log.Level,
-    comptime scope: @TypeOf(.enum_literal),
-    comptime format: []const u8,
-    args: anytype,
-) void {
-    const level_txt = comptime message_level.asText();
-    const prefix2 = if (scope == .default) ": " else "(" ++ @tagName(scope) ++ "): ";
-
-    const writer = process.debug.LogWriter{
-        .context = switch (message_level) {
-            .debug => .debug,
-            .err => .err,
-            .info => .notice,
-            .warn => .warn,
-        },
-    };
-
-    writer.print(level_txt ++ prefix2 ++ format ++ "\r\n", args) catch unreachable;
-}
+// pub const is_hosted = builtin.is_test or (builtin.target.os.tag != .ashetos and builtin.target.os.tag != .freestanding);
 
 const GenericError = error{
     Unexpected,
@@ -77,21 +19,6 @@ const GenericError = error{
 
 pub const core = struct {
     var nested_panic: bool = false;
-
-    comptime {
-        if (!is_hosted) {
-            if (@hasDecl(@import("root"), "main")) {
-                @export(&_start, .{
-                    .linkage = .strong,
-                    .name = "_start",
-                });
-            }
-        }
-    }
-
-    pub const std_options = std.Options{
-        .logFn = log_app_message,
-    };
 
     fn write_panic_text(text: []const u8) void {
         process.debug.write_log(.critical, text);
@@ -220,7 +147,7 @@ pub const process = struct {
         fn globalAlloc(ctx: *anyopaque, len: usize, ptr_align: std.mem.Alignment, ret_addr: usize) ?[*]u8 {
             _ = ctx;
             _ = ret_addr;
-            return abi.process.memory.allocate(len, @intFromEnum(ptr_align)) catch return null;
+            return abi.process.memory.allocate(len, @backingInt(ptr_align)) catch return null;
         }
 
         /// Attempt to expand or shrink memory in place. `buf.len` must equal the
@@ -270,48 +197,16 @@ pub const process = struct {
         fn globalFree(ctx: *anyopaque, buf: []u8, buf_align: std.mem.Alignment, ret_addr: usize) void {
             _ = ctx;
             _ = ret_addr;
-            return abi.process.memory.release(buf, @intFromEnum(buf_align));
+            return abi.process.memory.release(buf, @backingInt(buf_align));
         }
     };
 
     pub const debug = struct {
-        pub const WriteError = error{};
-        pub const LogWriter = struct {
-            context: abi.LogLevel,
-
-            pub fn write(self: LogWriter, bytes: []const u8) WriteError!usize {
-                return _write_log(self.context, bytes);
-            }
-            pub fn writeAll(self: LogWriter, bytes: []const u8) WriteError!void {
-                _ = try self.write(bytes);
-            }
-            pub fn print(self: LogWriter, comptime format: []const u8, args: anytype) WriteError!void {
-                var sink: Sink = .{ .level = self.context };
-                sink.interface.print(format, args) catch unreachable;
-            }
-            const Sink = struct {
-                level: abi.LogLevel,
-                interface: std.Io.Writer = .{ .buffer = &.{}, .vtable = &.{ .drain = drain } },
-                fn drain(w: *std.Io.Writer, data: []const []const u8, splat: usize) std.Io.Writer.Error!usize {
-                    const sink: *Sink = @fieldParentPtr("interface", w);
-                    var written: usize = 0;
-                    for (data[0 .. data.len - 1]) |bytes| {
-                        write_log(sink.level, bytes);
-                        written += bytes.len;
-                    }
-                    for (0..splat) |_| write_log(sink.level, data[data.len - 1]);
-                    return written + data[data.len - 1].len * splat;
-                }
-            };
-        };
+        pub const WriteError = std.os.ashet.LogWriter.WriteError;
+        pub const LogWriter = std.os.ashet.LogWriter;
 
         pub fn log_writer(log_level: abi.LogLevel) LogWriter {
-            return .{ .context = log_level };
-        }
-
-        fn _write_log(log_level: abi.LogLevel, message: []const u8) WriteError!usize {
-            write_log(log_level, message);
-            return message.len;
+            return .{ .context = @fromBackingInt(@backingInt(log_level)) };
         }
 
         pub fn write_log(log_level: abi.LogLevel, message: []const u8) void {
@@ -383,7 +278,7 @@ pub const overlapped = struct {
         var set = Awaited_Events_Set(Events).empty;
         for (completed, 0..) |arc, i| {
             if (arc != null)
-                set.insert(@enumFromInt(i));
+                set.insert(@fromBackingInt(@intCast(i)));
         }
         std.debug.assert(set.count() == count);
         return set;

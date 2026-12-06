@@ -128,7 +128,7 @@ pub const AshetSdk = struct {
             .max_rss = options.max_rss,
             .use_llvm = options.use_llvm,
             .use_lld = options.use_lld,
-            .zig_lib_dir = options.zig_lib_dir,
+            .zig_lib_dir = options.zig_lib_dir orelse sdk.dependency.namedLazyPath("zig-lib"),
             .win32_manifest = null,
         });
 
@@ -284,6 +284,9 @@ pub fn build(b: *std.Build) void {
     b.modules.put(b.graph.arena, "ashet", libashet_mod) catch @panic("out of memory");
 
     const ashet_target = maybe_ashet_target orelse return;
+
+    const std_fork_dep = b.dependency("std_fork", .{});
+    b.addNamedLazyPath("zig-lib", std_fork_dep.namedLazyPath("lib"));
 
     // External tooling:
     const ashet_exe_tool = ashex_dep.artifact("ashet-exe");

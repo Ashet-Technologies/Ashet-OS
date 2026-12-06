@@ -2,12 +2,6 @@ const std = @import("std");
 const ashet = @import("ashet");
 const Vec2 = @import("Vector2.zig");
 
-pub const std_options = ashet.core.std_options;
-pub const panic = ashet.core.panic;
-comptime {
-    _ = ashet.core;
-}
-
 const Size = ashet.abi.Size;
 
 const Color = ashet.abi.Color;

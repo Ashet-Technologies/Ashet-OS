@@ -32,7 +32,7 @@ const build = struct {
         std.debug.assert(base.ofmt == null);
 
         base.dynamic_linker = std.Target.DynamicLinker.init("KERNEL:/runtime/dynamic-linker");
-        base.os_tag = .other;
+        base.os_tag = .ashetos;
         base.ofmt = .elf;
 
         return base;
