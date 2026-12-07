@@ -1,0 +1,24 @@
+# The runner waits for the desktop before executing this script.
+wait "classic desktop ready!"
+
+assert console "classic desktop ready!"
+
+barrier
+
+repeat 2 {
+  mouse move 17 -11 80ms
+  mouse left down
+  mouse move -17 11 80ms
+  mouse lmb up
+}
+
+mouse scroll 1
+mouse scroll 1 -1
+
+keymap de
+
+type "Hello, World" Return
+
+wait 100ms
+
+screenshot desktop.abm

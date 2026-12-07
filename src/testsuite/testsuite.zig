@@ -1,0 +1,209 @@
+//! Command-line entry point for running a test script with a launch profile.
+
+const std = @import("std");
+const args_parser = @import("args");
+const config = @import("config.zig");
+const dsl = @import("dsl.zig");
+const Duration = @import("duration.zig").Duration;
+const runner = @import("runner.zig");
+const qemu = @import("qemu.zig");
+
+const timeout_defaults: runner.Timeouts = .{};
+
+const CliOptions = struct {
+    help: bool = false,
+    config: []const u8 = "",
+    @"artifacts-dir": []const u8 = "zig-out/testsuite-runs",
+    @"boot-timeout": Duration = timeout_defaults.boot,
+    @"wait-timeout": Duration = timeout_defaults.console_wait,
+    @"script-timeout": Duration = timeout_defaults.script,
+
+    pub const shorthands = .{ .h = "help" };
+
+    pub const meta = .{
+        .usage_summary = "--config CONFIG [options] SCRIPT",
+        .option_docs = .{
+            .help = "Show this help",
+            .config = "Required QEMU launch profile",
+            .@"artifacts-dir" = "Artifact directory (default: zig-out/testsuite-runs)",
+            .@"boot-timeout" = "Guest startup timeout (default: 60s)",
+            .@"wait-timeout" = "Console wait timeout (default: 10s)",
+            .@"script-timeout" = "Script timeout (default: 120s)",
+        },
+    };
+};
+
+const Options = struct {
+    config_path: []const u8,
+    script: []const u8,
+    artifacts_dir: []const u8,
+    timeouts: runner.Timeouts,
+
+    fn from_cli(cli: CliOptions, positionals: []const [:0]const u8) !Options {
+        if (cli.config.len == 0) {
+            return error.MissingConfig;
+        }
+        if (cli.@"artifacts-dir".len == 0) {
+            return error.EmptyOptionValue;
+        }
+        if (positionals.len == 0 or positionals[0].len == 0) {
+            return error.MissingScript;
+        }
+        if (positionals.len != 1) {
+            return error.ExtraScriptArgument;
+        }
+
+        // Scripts can request an instant action, but run deadlines must allow time to execute.
+        if (cli.@"boot-timeout" == .zero or cli.@"wait-timeout" == .zero or cli.@"script-timeout" == .zero) {
+            return error.InvalidDuration;
+        }
+
+        return .{
+            .config_path = cli.config,
+            .script = positionals[0],
+            .artifacts_dir = cli.@"artifacts-dir",
+            .timeouts = .{
+                .boot = cli.@"boot-timeout",
+                .console_wait = cli.@"wait-timeout",
+                .script = cli.@"script-timeout",
+            },
+        };
+    }
+};
+
+pub fn main(init: std.process.Init) !u8 {
+    const cli = args_parser.parseForCurrentProcess(CliOptions, init, .print) catch {
+        try print_help(init.io, .stderr());
+        return 2;
+    };
+    defer cli.deinit();
+
+    if (cli.options.help) {
+        try print_help(init.io, .stdout());
+        return 0;
+    }
+
+    const options = Options.from_cli(cli.options, cli.positionals) catch |err| {
+        std.debug.print("testsuite: {t}\n", .{err});
+        try print_help(init.io, .stderr());
+        return 2;
+    };
+
+    run(init, options) catch |err| {
+        if (err != error.Reported) {
+            std.debug.print("testsuite: {t}\n", .{err});
+        }
+        return 1;
+    };
+
+    return 0;
+}
+
+fn print_help(io: std.Io, file: std.Io.File) !void {
+    var writer = file.writerStreaming(io, &.{});
+    try args_parser.printHelp(CliOptions, "testsuite", &writer.interface);
+    try writer.interface.flush();
+}
+
+fn run(init: std.process.Init, options: Options) !void {
+    const io = init.io;
+    const allocator = init.arena.allocator();
+    const cwd = std.Io.Dir.cwd();
+
+    // Validate the profile and script before creating artifacts or starting QEMU.
+    const profile_source = try cwd.readFileAlloc(io, options.config_path, allocator, .unlimited);
+    var config_parser: config.Parser = .{ .allocator = allocator, .source = profile_source };
+    const profile = config_parser.parse() catch |err| {
+        std.debug.print("{s}:{d}: {t}\n", .{ options.config_path, config_parser.error_line, err });
+        return error.Reported;
+    };
+
+    const source = try cwd.readFileAlloc(io, options.script, allocator, .unlimited);
+    var parser: dsl.Parser = .{ .allocator = allocator, .source = source };
+    const statements = parser.parse() catch |err| {
+        report(options.script, parser.error_location, err, null, null);
+        return error.Reported;
+    };
+
+    const artifacts = try create_artifacts(io, allocator, options.artifacts_dir);
+    var dir = try cwd.openDir(io, artifacts, .{});
+    defer dir.close(io);
+    std.debug.print("Artifacts: {s}\n", .{artifacts});
+
+    // Keep QEMU's temporary disk overlay and intermediate captures together.
+    try dir.createDir(io, ".scratch", .default_dir);
+    defer dir.deleteTree(io, ".scratch") catch {};
+    const scratch = try std.fs.path.join(allocator, &.{ artifacts, ".scratch" });
+    try init.environ_map.put("TMPDIR", scratch);
+
+    const boot_deadline = std.Io.Clock.awake.now(io).toMilliseconds() +| options.timeouts.boot.milliseconds();
+    var backend: qemu.Qemu = undefined;
+    try backend.start(io, init.gpa, init.environ_map, profile, dir, scratch);
+    defer backend.deinit();
+
+    backend.connect(boot_deadline) catch |err| {
+        report(options.script, null, err, backend.error_detail, null);
+        return error.Reported;
+    };
+
+    var machine: runner.Runner(qemu.Qemu) = .{
+        .backend = &backend,
+        .allocator = init.gpa,
+        .timeouts = options.timeouts,
+        .output = .{ .io = io, .dir = dir },
+    };
+    machine.run(statements, boot_deadline) catch |err| {
+        report(options.script, machine.location, err, backend.error_detail, machine.console_pattern);
+        return error.Reported;
+    };
+
+    backend.finish() catch |err| {
+        report(options.script, null, err, backend.error_detail, null);
+        return error.Reported;
+    };
+
+    std.debug.print("PASS {s}\n", .{options.script});
+}
+
+fn create_artifacts(io: std.Io, allocator: std.mem.Allocator, root: []const u8) ![]const u8 {
+    const cwd = std.Io.Dir.cwd();
+    try cwd.createDirPath(io, root);
+    const absolute = try cwd.realPathFileAlloc(io, root, allocator);
+
+    while (true) {
+        var random: u64 = undefined;
+        io.random(std.mem.asBytes(&random));
+        const dir = try std.fmt.allocPrint(allocator, "{s}{c}run-{s}", .{
+            absolute,
+            std.fs.path.sep,
+            &std.fmt.hex(random),
+        });
+
+        cwd.createDir(io, dir, .default_dir) catch |err| switch (err) {
+            error.PathAlreadyExists => {
+                allocator.free(dir);
+                continue;
+            },
+            else => return err,
+        };
+
+        return dir;
+    }
+}
+
+fn report(script: []const u8, location: ?dsl.Location, err: anyerror, detail: ?[]const u8, pattern: ?[]const u8) void {
+    if (location) |loc| {
+        std.debug.print("{s}:{d}:{d}: {t}", .{ script, loc.line, loc.column, err });
+    } else {
+        std.debug.print("{s}: {t}", .{ script, err });
+    }
+
+    if (pattern) |needle| {
+        std.debug.print(" looking for \"{f}\"", .{std.zig.fmtString(needle)});
+    }
+    if (detail) |message| {
+        std.debug.print(" ({s})", .{message});
+    }
+
+    std.debug.print("\n", .{});
+}
