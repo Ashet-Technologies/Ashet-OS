@@ -32,7 +32,8 @@ build-testsuite:
 test-config target kernel: build-testsuite
     {{zig}} build {{default_params}}                    \
         -Doptimize-kernel={{optimize_kernel}}           \
-        -Doptimize-apps={{optimize_apps}} {{kernel}}
+        -Doptimize-apps={{optimize_apps}}                \
+        -Dmachine={{target}} {{kernel}}
 
     src/testsuite/zig-out/bin/testsuite                 \
         --config        "tests/configs/{{target}}.ini"  \

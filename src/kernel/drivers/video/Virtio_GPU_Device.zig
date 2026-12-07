@@ -37,13 +37,15 @@ pub fn init(allocator: std.mem.Allocator, index: usize, regs: *volatile virtio.C
     errdefer allocator.destroy(vd);
 
     vd.* = Virtio_GPU_Device{
-        .gpu = undefined,
+        .gpu = .{},
         .graphics_resized = true,
-        .graphics_width = @intCast(@min(std.math.maxInt(u16), vd.gpu.fb_width)),
-        .graphics_height = @intCast(@min(std.math.maxInt(u16), vd.gpu.fb_height)),
+        .graphics_width = undefined,
+        .graphics_height = undefined,
     };
 
     try vd.gpu.initialize(allocator, regs);
+    vd.graphics_width = @intCast(@min(max_width, vd.gpu.fb_width));
+    vd.graphics_height = @intCast(@min(max_height, vd.gpu.fb_height));
 
     @memset(&vd.backing_buffer, ashet.video.defaults.border_color);
 
@@ -237,7 +239,7 @@ const GPU = struct {
         const num_scanouts = &regs.device.gpu.num_scanouts;
         if (num_scanouts.* < 1) {
             logger.err("gpu does not provide any scanouts!", .{});
-            return;
+            return error.NoScanout;
         }
 
         logger.debug("initialize gpu.vq", .{});
@@ -257,7 +259,7 @@ const GPU = struct {
         logger.debug("get display info...", .{});
         const di = (try gpu.getDisplayInfo()) orelse {
             logger.err("failed to query gpu display info!", .{});
-            return;
+            return error.NoDisplayInfo;
         };
 
         for (di.pmodes[0..num_scanouts.*], 0..) |mode, i| {
@@ -276,7 +278,7 @@ const GPU = struct {
         logger.debug("setup framebuffer...", .{});
         gpu.fb_mem = gpu.setupFramebuffer(allocator, Scanout.first, ResourceId.framebuffer, width, height) catch |err| {
             logger.err("failed to setup framebuffer: {s}", .{@errorName(err)});
-            return;
+            return err;
         };
         errdefer allocator.free(gpu.fb_mem);
 

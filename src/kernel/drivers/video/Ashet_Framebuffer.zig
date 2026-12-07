@@ -17,6 +17,8 @@ driver: Driver = .{
         .video = .{
             .get_properties_fn = get_properties,
             .begin_write_pixels_fn = begin_write_pixels,
+            .vblank_fns = null,
+            .mapping_fns = null,
         },
     },
 },
@@ -44,12 +46,9 @@ pub fn init(
     };
 }
 
-fn get_properties(driver: *Driver) ashet.video.DeviceProperties {
-    const vd = driver.resolve(Ashet_Framebuffer, "driver");
+fn get_properties(_: *Driver) ashet.video.DeviceProperties {
     return .{
-        .video_memory = @ptrCast(@volatileCast(vd.framebuffer)),
-        .video_memory_mapping = .buffered,
-        .stride = width,
+        .buffer_support = .none,
         .resolution = .{
             .width = width,
             .height = height,
@@ -67,30 +66,20 @@ fn begin_write_pixels(
 ) void {
     const vd = driver.resolve(Ashet_Framebuffer, "driver");
 
-    ashet.video.utils.copy_pixels(
-        Color,
-        .{
-            .dst_buffer = .{
-                .data = vd.framebuffer,
-                .width = width,
-                .height = height,
-                .stride = width,
-            },
-            .dst_pos = .{
-                .x = @intCast(rectangle.x),
-                .y = @intCast(rectangle.y),
-            },
-            .src_buffer = .{
-                .data = pixels.ptr,
-                .width = rectangle.width,
-                .height = rectangle.height,
-                .stride = stride,
-            },
-        },
-        null,
-    );
+    const x: usize = @intCast(rectangle.x);
+    const y: usize = @intCast(rectangle.y);
+    for (0..rectangle.height) |row| {
+        const source = pixels[row * stride ..][0..rectangle.width];
+        const offset = (y + row) * width + x;
+        for (source, 0..) |pixel, column| {
+            vd.framebuffer[offset + column] = pixel.to_u8();
+        }
+    }
 
-    _ = mode;
+    switch (mode) {
+        .dont_care => {},
+        .immediate, .vblank => vd.control.flush = 1,
+    }
 
     return call.finalize(ashet.abi.video.WritePixels, .{});
 }
