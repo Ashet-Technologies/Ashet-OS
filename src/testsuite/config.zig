@@ -2,8 +2,15 @@
 //! invoking a shell, and symbol paths are retained for diagnostic tooling.
 
 const std = @import("std");
+const protocol = @import("hosted_protocol.zig");
+
+pub const Driver = union(enum) {
+    qemu,
+    hosted: protocol.ScreenSize,
+};
 
 pub const Config = struct {
+    driver: Driver,
     executable: []const u8,
     args: []const Argument,
     symbols: std.StringHashMapUnmanaged([]const u8),
@@ -27,6 +34,23 @@ pub const Config = struct {
 
         return result;
     }
+
+    pub fn hosted_argv(self: Config, allocator: std.mem.Allocator, screen_handle: usize) ![][]const u8 {
+        const size = self.driver.hosted;
+        const screen_arg = try std.fmt.allocPrint(allocator, "video;shm;{d};{d};{d}", .{
+            size.width, size.height, screen_handle,
+        });
+        errdefer allocator.free(screen_arg);
+
+        const result = try allocator.alloc([]const u8, self.args.len + 3);
+        result[0] = self.executable;
+        for (self.args, result[1..][0..self.args.len]) |arg, *slot| {
+            slot.* = arg.literal;
+        }
+        result[result.len - 2] = screen_arg;
+        result[result.len - 1] = "input;pipe;stdin";
+        return result;
+    }
 };
 
 pub const Argument = union(enum) {
@@ -35,7 +59,7 @@ pub const Argument = union(enum) {
     qmp,
 };
 
-const Section = enum { system, qemu, symbols };
+const Section = enum { system, qemu, hosted, symbols };
 
 pub const Parser = struct {
     allocator: std.mem.Allocator,
@@ -67,10 +91,11 @@ const ParseState = struct {
     section: ?Section = null,
     sections: std.EnumSet(Section) = .{},
 
-    has_driver: bool = false,
+    driver: ?std.meta.Tag(Driver) = null,
     executable: ?[]const u8 = null,
     args: std.ArrayList(Argument) = .empty,
     symbols: std.StringHashMapUnmanaged([]const u8) = .empty,
+    screen_size: ?protocol.ScreenSize = null,
 
     has_syslog: bool = false,
     has_qmp: bool = false,
@@ -91,7 +116,7 @@ const ParseState = struct {
         var words: Words = .{ .rest = line[equals + 1 ..] };
         switch (section) {
             .system => try self.read_system(allocator, key, &words),
-            .qemu => try self.read_qemu(allocator, key, &words),
+            .qemu, .hosted => try self.read_backend(section, allocator, key, &words),
             .symbols => {
                 const path = try words.single(allocator);
                 const entry = try self.symbols.getOrPut(allocator, key);
@@ -115,6 +140,11 @@ const ParseState = struct {
         if (self.sections.contains(section)) {
             return error.DuplicateSection;
         }
+        if ((section == .qemu and self.sections.contains(.hosted)) or
+            (section == .hosted and self.sections.contains(.qemu)))
+        {
+            return error.ConflictingBackendSections;
+        }
 
         self.sections.insert(section);
         self.section = section;
@@ -129,19 +159,17 @@ const ParseState = struct {
         if (!std.mem.eql(u8, key, "driver")) {
             return error.UnknownSystemKey;
         }
-        if (self.has_driver) {
+        if (self.driver != null) {
             return error.DuplicateDriver;
         }
 
         const driver = try words.single(allocator);
-        if (!std.mem.eql(u8, driver, "qemu")) {
-            return error.UnsupportedDriver;
-        }
-        self.has_driver = true;
+        self.driver = std.meta.stringToEnum(std.meta.Tag(Driver), driver) orelse return error.UnsupportedDriver;
     }
 
-    fn read_qemu(
+    fn read_backend(
         self: *ParseState,
+        section: Section,
         allocator: std.mem.Allocator,
         key: []const u8,
         words: *Words,
@@ -153,21 +181,34 @@ const ParseState = struct {
             self.executable = try words.single(allocator);
             return;
         }
-        if (!std.mem.eql(u8, key, "arg")) {
-            return error.UnknownQemuKey;
+
+        if (section == .hosted and std.mem.eql(u8, key, "size")) {
+            if (self.screen_size != null) {
+                return error.DuplicateScreenSize;
+            }
+
+            const value = try words.single(allocator);
+            self.screen_size = try parse_screen_size(value);
+            return;
         }
 
-        const first = try words.next(allocator) orelse return error.ExpectedArgument;
-        var word = first;
+        if (!std.mem.eql(u8, key, "arg")) {
+            return if (section == .qemu) error.UnknownQemuKey else error.UnknownHostedKey;
+        }
+
+        var word = try words.next(allocator) orelse return error.ExpectedArgument;
         while (true) {
-            const arg = try self.parse_argument(word);
+            const arg = try self.parse_argument(section, word);
             try self.args.append(allocator, arg);
             word = try words.next(allocator) orelse break;
         }
     }
 
-    fn parse_argument(self: *ParseState, word: []const u8) !Argument {
+    fn parse_argument(self: *ParseState, section: Section, word: []const u8) !Argument {
         if (std.mem.eql(u8, word, "$SYSLOG")) {
+            if (section != .qemu) {
+                return error.UnexpectedSyslog;
+            }
             if (self.has_syslog) {
                 return error.DuplicateSyslog;
             }
@@ -175,6 +216,9 @@ const ParseState = struct {
             return .syslog;
         }
         if (std.mem.eql(u8, word, "$QMP")) {
+            if (section != .qemu) {
+                return error.UnexpectedQmp;
+            }
             if (self.has_qmp) {
                 return error.DuplicateQmp;
             }
@@ -186,20 +230,48 @@ const ParseState = struct {
     }
 
     fn finish(self: ParseState) !Config {
-        if (!self.has_driver) {
-            return error.MissingDriver;
-        }
-        const executable = self.executable orelse return error.MissingExecutable;
-        if (!self.has_syslog) {
-            return error.MissingSyslog;
-        }
-        if (!self.has_qmp) {
-            return error.MissingQmp;
+        const driver = self.driver orelse return error.MissingDriver;
+        const expected_section: Section = switch (driver) {
+            .qemu => .qemu,
+            .hosted => .hosted,
+        };
+        if (!self.sections.contains(expected_section)) {
+            return error.MissingBackendSection;
         }
 
-        return .{ .executable = executable, .args = self.args.items, .symbols = self.symbols };
+        const executable = self.executable orelse return error.MissingExecutable;
+        const backend: Driver = switch (driver) {
+            .qemu => blk: {
+                if (!self.has_syslog) {
+                    return error.MissingSyslog;
+                }
+                if (!self.has_qmp) {
+                    return error.MissingQmp;
+                }
+                break :blk .qemu;
+            },
+            .hosted => .{ .hosted = self.screen_size orelse return error.MissingScreenSize },
+        };
+
+        return .{ .driver = backend, .executable = executable, .args = self.args.items, .symbols = self.symbols };
     }
 };
+
+fn parse_screen_size(value: []const u8) !protocol.ScreenSize {
+    const split = std.mem.indexOfScalar(u8, value, 'x') orelse return error.InvalidScreenSize;
+    const width_text = value[0..split];
+    const height_text = value[split + 1 ..];
+    for ([_][]const u8{ width_text, height_text }) |component| {
+        for (component) |byte| {
+            if (!std.ascii.isDigit(byte)) {
+                return error.InvalidScreenSize;
+            }
+        }
+    }
+    const width = std.fmt.parseInt(u16, width_text, 10) catch return error.InvalidScreenSize;
+    const height = std.fmt.parseInt(u16, height_text, 10) catch return error.InvalidScreenSize;
+    return protocol.ScreenSize.init(width, height);
+}
 
 const Words = struct {
     rest: []const u8,

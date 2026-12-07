@@ -1,12 +1,12 @@
-//! Convert QEMU's PPM screenshots to Ashet's opaque ABM bitmap format.
+//! Write screenshots in Ashet's opaque ABM bitmap format.
 
 const std = @import("std");
 const abi = @import("ashet-abi");
 const diagnostics = @import("diagnostics.zig");
 
-/// Owns the backing pixels referenced by rgb.
+/// Owns the backing pixels referenced by the frame.
 pub const Capture = struct {
-    rgb: Rgb,
+    frame: Frame,
     storage: []u8,
 
     pub fn deinit(self: Capture, allocator: std.mem.Allocator) void {
@@ -14,11 +14,35 @@ pub const Capture = struct {
     }
 };
 
+pub const Frame = union(enum) {
+    rgb: Rgb,
+    ashet: Ashet,
+
+    fn write_abm(self: Frame, writer: *std.Io.Writer) !void {
+        switch (self) {
+            .rgb => |rgb| try rgb.write_abm(writer),
+            .ashet => |indexed| try indexed.write_abm(writer),
+        }
+    }
+};
+
+pub const Ashet = struct {
+    width: u16,
+    height: u16,
+    pixels: []const u8,
+
+    pub fn write_abm(self: Ashet, writer: *std.Io.Writer) !void {
+        std.debug.assert(self.pixels.len == @as(usize, self.width) * self.height);
+        try write_header(writer, self.width, self.height);
+        try writer.writeAll(self.pixels);
+    }
+};
+
 pub const Output = struct {
     io: std.Io,
     dir: std.Io.Dir,
 
-    pub fn write(self: Output, path: []const u8, rgb: Rgb) !void {
+    pub fn write(self: Output, path: []const u8, frame: Frame) !void {
         const temporary = ".scratch/screen.abm";
         defer self.dir.deleteFile(self.io, temporary) catch {};
 
@@ -32,7 +56,7 @@ pub const Output = struct {
 
             var buffer: [4096]u8 = undefined;
             var writer = file.writerStreaming(self.io, &buffer);
-            rgb.write_abm(&writer.interface) catch |err| {
+            frame.write_abm(&writer.interface) catch |err| {
                 return diagnostics.path_error("write temporary screenshot", temporary, err);
             };
             writer.interface.flush() catch |err| {
@@ -95,10 +119,7 @@ pub const Rgb = struct {
     }
 
     pub fn write_abm(self: Rgb, writer: *std.Io.Writer) !void {
-        try writer.writeInt(u32, 0x48198b74, .little);
-        try writer.writeInt(u16, self.width, .little);
-        try writer.writeInt(u16, self.height, .little);
-        try writer.writeAll(&.{ 0, 0, 0, 0 });
+        try write_header(writer, self.width, self.height);
 
         var index: usize = 0;
         while (index < self.pixels.len) : (index += 3) {
@@ -107,6 +128,13 @@ pub const Rgb = struct {
         }
     }
 };
+
+fn write_header(writer: *std.Io.Writer, width: u16, height: u16) !void {
+    try writer.writeInt(u32, 0x48198b74, .little);
+    try writer.writeInt(u16, width, .little);
+    try writer.writeInt(u16, height, .little);
+    try writer.writeAll(&.{ 0, 0, 0, 0 });
+}
 
 fn word(bytes: []const u8, index: *usize) ![]const u8 {
     while (index.* < bytes.len) {

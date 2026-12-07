@@ -1,13 +1,15 @@
 //! Command-line entry point for running a test script with a launch profile.
 
 const std = @import("std");
+const builtin = @import("builtin");
 const args_parser = @import("args");
 const config = @import("config.zig");
 const diagnostics = @import("diagnostics.zig");
 const dsl = @import("dsl.zig");
-const Duration = @import("duration.zig").Duration;
+const duration = @import("duration.zig");
 const runner = @import("runner.zig");
 const qemu = @import("qemu.zig");
+const hosted = @import("hosted.zig");
 
 const timeout_defaults: runner.Timeouts = .{};
 
@@ -15,9 +17,9 @@ const CliOptions = struct {
     help: bool = false,
     config: []const u8 = "",
     @"artifacts-dir": []const u8 = "zig-out/testsuite-runs",
-    @"boot-timeout": Duration = timeout_defaults.boot,
-    @"wait-timeout": Duration = timeout_defaults.console_wait,
-    @"script-timeout": Duration = timeout_defaults.script,
+    @"boot-timeout": duration.Duration = timeout_defaults.boot,
+    @"wait-timeout": duration.Duration = timeout_defaults.console_wait,
+    @"script-timeout": duration.Duration = timeout_defaults.script,
 
     pub const shorthands = .{ .h = "help" };
 
@@ -25,7 +27,7 @@ const CliOptions = struct {
         .usage_summary = "--config CONFIG [options] SCRIPT",
         .option_docs = .{
             .help = "Show this help",
-            .config = "Required QEMU launch profile",
+            .config = "Required launch profile",
             .@"artifacts-dir" = "Artifact directory (default: zig-out/testsuite-runs)",
             .@"boot-timeout" = "Guest startup timeout (default: 60s)",
             .@"wait-timeout" = "Console wait timeout (default: 10s)",
@@ -111,7 +113,7 @@ fn run(init: std.process.Init, options: Options) !void {
     const allocator = init.arena.allocator();
     const cwd = std.Io.Dir.cwd();
 
-    // Validate the profile and script before creating artifacts or starting QEMU.
+    // Validate the profile and script before creating artifacts or starting the guest.
     const profile_source = cwd.readFileAlloc(io, options.config_path, allocator, .unlimited) catch |err| {
         return diagnostics.path_error("read config", options.config_path, err);
     };
@@ -147,18 +149,42 @@ fn run(init: std.process.Init, options: Options) !void {
     defer dir.deleteTree(io, ".scratch") catch {};
     try init.environ_map.put("TMPDIR", scratch);
 
+    switch (profile.driver) {
+        .qemu => try run_backend(qemu.Qemu, init, options, profile, statements, dir, scratch),
+        .hosted => {
+            if (builtin.os.tag != .linux) {
+                return error.HostedBackendRequiresLinux;
+            }
+            try run_backend(hosted.Hosted, init, options, profile, statements, dir, scratch);
+        },
+    }
+
+    std.debug.print("PASS {s}\n", .{options.script});
+}
+
+fn run_backend(
+    comptime Backend: type,
+    init: std.process.Init,
+    options: Options,
+    profile: config.Config,
+    statements: []const dsl.Statement,
+    dir: std.Io.Dir,
+    scratch: []const u8,
+) !void {
+    const io = init.io;
     const boot_deadline = std.Io.Clock.awake.now(io).toMilliseconds() +| options.timeouts.boot.milliseconds();
-    var backend: qemu.Qemu = undefined;
+    var backend: Backend = undefined;
     try backend.start(io, init.gpa, init.environ_map, profile, dir, scratch);
     defer backend.deinit();
 
     backend.connect(boot_deadline) catch |err| {
         report(options.script, null, err, backend.error_detail, null);
-        print_qemu_log(io, dir);
+        const log_name = if (Backend == qemu.Qemu) qemu.log_name else "console.log";
+        print_log_tail(io, dir, log_name);
         return error.Reported;
     };
 
-    var machine: runner.Runner(qemu.Qemu) = .{
+    var machine: runner.Runner(Backend) = .{
         .backend = &backend,
         .allocator = init.gpa,
         .timeouts = options.timeouts,
@@ -167,22 +193,29 @@ fn run(init: std.process.Init, options: Options) !void {
     machine.run(statements, boot_deadline) catch |err| {
         if (err != error.Reported) {
             report(options.script, machine.location, err, backend.error_detail, machine.console_pattern);
+            if (Backend == hosted.Hosted) {
+                print_log_tail(io, dir, "console.log");
+            }
         }
         return error.Reported;
     };
 
     backend.finish() catch |err| {
         report(options.script, null, err, backend.error_detail, null);
+        if (Backend == hosted.Hosted) {
+            print_log_tail(io, dir, "console.log");
+        }
         return error.Reported;
     };
 
-    std.debug.print("PASS {s}\n", .{options.script});
+    machine.check_console() catch |err| {
+        report(options.script, null, err, null, null);
+        return error.Reported;
+    };
 }
 
-// QEMU opens the images and firmware named in its arguments. It may exit
-// before connecting to either socket, so surface its own diagnostic in CI.
-fn print_qemu_log(io: std.Io, dir: std.Io.Dir) void {
-    const file = dir.openFile(io, qemu.log_name, .{}) catch return;
+fn print_log_tail(io: std.Io, dir: std.Io.Dir, name: []const u8) void {
+    const file = dir.openFile(io, name, .{}) catch return;
     defer file.close(io);
 
     const size = file.length(io) catch return;
@@ -193,7 +226,7 @@ fn print_qemu_log(io: std.Io, dir: std.Io.Dir) void {
         return;
     }
 
-    std.debug.print("QEMU diagnostics ({s}):\n", .{qemu.log_name});
+    std.debug.print("Guest diagnostics ({s}):\n", .{name});
     var lines = std.mem.tokenizeScalar(u8, buffer[0..len], '\n');
     while (lines.next()) |line| {
         std.debug.print("  {s}\n", .{line});

@@ -17,7 +17,7 @@ mouse scroll 1 -1
 
 keymap de
 
-type "Hello, World" Return
+type "Hello, World" enter
 
 wait 100ms
 

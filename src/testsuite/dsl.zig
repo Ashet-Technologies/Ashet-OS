@@ -2,7 +2,7 @@
 //! location so the runner can report execution errors against the script.
 
 const std = @import("std");
-const Duration = @import("duration.zig").Duration;
+const duration = @import("duration.zig");
 
 pub const Location = struct {
     line: usize = 1,
@@ -27,7 +27,7 @@ pub const Statement = struct {
 };
 
 pub const Action = union(enum) {
-    delay: Duration,
+    delay: duration.Duration,
     wait_console: []const u8,
     repeat: struct {
         count: u32,
@@ -36,7 +36,7 @@ pub const Action = union(enum) {
 
     move: struct {
         delta: Delta,
-        duration: Duration,
+        duration: duration.Duration,
     },
     button: struct {
         button: Button,
@@ -164,7 +164,7 @@ pub const Parser = struct {
         const arg = try self.take();
 
         return switch (arg.kind) {
-            .word => .{ .delay = try Duration.parse(arg.bytes) },
+            .word => .{ .delay = try duration.Duration.parse(arg.bytes) },
             .string => .{ .wait_console = try nonempty(arg.bytes) },
             else => error.ExpectedDurationOrText,
         };
@@ -192,9 +192,9 @@ pub const Parser = struct {
             const x = try self.integer();
             const y = try self.integer();
             const time = try self.word();
-            const duration = try Duration.parse(time.bytes);
+            const travel_time = try duration.Duration.parse(time.bytes);
 
-            return .{ .move = .{ .delta = .{ .x = x, .y = y }, .duration = duration } };
+            return .{ .move = .{ .delta = .{ .x = x, .y = y }, .duration = travel_time } };
         }
 
         if (eql(subcommand, "scroll")) {

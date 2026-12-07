@@ -1,9 +1,10 @@
-//! Executes parsed scripts against an emulator backend. The backend supplies
-//! the clock, serial log, and input and capture operations.
+//! Executes parsed scripts against a backend that supplies the clock, console
+//! log, and input and capture operations.
 
 const std = @import("std");
+const abi = @import("ashet-abi");
 const dsl = @import("dsl.zig");
-const Duration = @import("duration.zig").Duration;
+const duration = @import("duration.zig");
 const keymaps = @import("keymaps");
 const image = @import("image.zig");
 
@@ -12,13 +13,12 @@ const Allocator = std.mem.Allocator;
 const ready_marker = "classic desktop ready!";
 const panic_marker = "panic:";
 const poll_ms = 20;
-const health_ms = 250;
 const mouse_interval_ms = 16;
 
 pub const Timeouts = struct {
-    boot: Duration = .from_milliseconds(60_000),
-    console_wait: Duration = .from_milliseconds(10_000),
-    script: Duration = .from_milliseconds(120_000),
+    boot: duration.Duration = .from_milliseconds(60_000),
+    console_wait: duration.Duration = .from_milliseconds(10_000),
+    script: duration.Duration = .from_milliseconds(120_000),
 };
 
 pub fn Runner(comptime Backend: type) type {
@@ -62,6 +62,13 @@ pub fn Runner(comptime Backend: type) type {
             try self.pulse(deadline, error.ScriptTimeout);
         }
 
+        pub fn check_console(self: *Self) !void {
+            const panic_end = try self.panic_match.scan(self.backend);
+            if (panic_end != null) {
+                return error.KernelPanic;
+            }
+        }
+
         fn execute(self: *Self, statements: []const dsl.Statement, deadline: i64) anyerror!void {
             for (statements) |statement| {
                 self.location = statement.location;
@@ -74,7 +81,7 @@ pub fn Runner(comptime Backend: type) type {
 
         fn execute_action(self: *Self, action: dsl.Action, deadline: i64) !void {
             switch (action) {
-                .delay => |duration| try self.delay_until(self.backend.now() +| duration.milliseconds(), deadline),
+                .delay => |delay| try self.delay_until(self.backend.now() +| delay.milliseconds(), deadline),
                 .wait_console => |needle| try self.wait_from_cursor(needle, deadline),
                 .assert_console => |needle| try self.assert_console(needle),
                 .barrier => self.assertion_cursor = try self.backend.console_size(),
@@ -105,7 +112,7 @@ pub fn Runner(comptime Backend: type) type {
                     const capture = try self.backend.capture(self.allocator, deadline);
                     defer capture.deinit(self.allocator);
 
-                    try self.output.write(path, capture.rgb);
+                    try self.output.write(path, capture.frame);
                 },
             }
         }
@@ -143,21 +150,18 @@ pub fn Runner(comptime Backend: type) type {
             }
         }
 
-        // Check the cheap serial panic marker at every poll and ask the backend
-        // for its run state less frequently.
+        // Check the log at every poll. Backends can space out health checks
+        // when they require a command exchange.
         fn pulse(self: *Self, deadline: i64, timeout: anyerror) !void {
             if (self.backend.now() >= deadline) {
                 return timeout;
             }
 
-            const panic_end = try self.panic_match.scan(self.backend);
-            if (panic_end != null) {
-                return error.KernelPanic;
-            }
+            try self.check_console();
 
             if (self.backend.now() >= self.next_health) {
                 try self.backend.check(deadline);
-                self.next_health = self.backend.now() +| health_ms;
+                self.next_health = self.backend.now() +| Backend.health_interval_ms;
             }
         }
 
@@ -274,7 +278,7 @@ pub fn Runner(comptime Backend: type) type {
 
         fn type_inputs(self: *Self, inputs: []const dsl.TypeInput, deadline: i64) !void {
             const map = keymaps.get(self.keymap).?;
-            var strokes: std.ArrayList(keymaps.Stroke) = .empty;
+            var strokes: std.ArrayList(KeyStroke) = .empty;
             defer strokes.deinit(self.allocator);
 
             for (inputs) |input| {
@@ -282,15 +286,30 @@ pub fn Runner(comptime Backend: type) type {
                     .text => |text| {
                         const translated = try keymaps.translate(map, text, self.allocator);
                         defer self.allocator.free(translated);
-                        try strokes.appendSlice(self.allocator, translated);
+                        for (translated) |stroke| {
+                            try strokes.append(self.allocator, .{
+                                .key = try resolve_key(stroke.key),
+                                .shift = stroke.shift,
+                                .altgr = stroke.altgr,
+                            });
+                        }
                     },
-                    .key => |name| try strokes.append(self.allocator, .{ .key = name }),
+                    .key => |name| {
+                        const usage = try resolve_key(name);
+                        try strokes.append(self.allocator, .{ .key = usage });
+                    },
                 }
             }
 
             // Validate the entire sequence before sending any key events.
             for (strokes.items) |stroke| {
                 try self.backend.validate_key(stroke.key);
+                if (stroke.shift) {
+                    try self.backend.validate_key(.left_shift);
+                }
+                if (stroke.altgr) {
+                    try self.backend.validate_key(.right_alt);
+                }
             }
 
             for (strokes.items) |stroke| {
@@ -298,28 +317,28 @@ pub fn Runner(comptime Backend: type) type {
             }
         }
 
-        fn tap(self: *Self, stroke: keymaps.Stroke, deadline: i64) !void {
+        fn tap(self: *Self, stroke: KeyStroke, deadline: i64) !void {
             if (stroke.shift) {
-                try self.key("left_shift", true, deadline);
+                try self.key(.left_shift, true, deadline);
             }
             if (stroke.altgr) {
-                try self.key("right_alt", true, deadline);
+                try self.key(.right_alt, true, deadline);
             }
 
             try self.key(stroke.key, true, deadline);
             try self.key(stroke.key, false, deadline);
 
             if (stroke.altgr) {
-                try self.key("right_alt", false, deadline);
+                try self.key(.right_alt, false, deadline);
             }
             if (stroke.shift) {
-                try self.key("left_shift", false, deadline);
+                try self.key(.left_shift, false, deadline);
             }
         }
 
-        fn key(self: *Self, name: []const u8, down: bool, deadline: i64) !void {
+        fn key(self: *Self, usage: abi.KeyUsageCode, down: bool, deadline: i64) !void {
             try self.pulse(deadline, error.ScriptTimeout);
-            try self.backend.key(name, down, deadline);
+            try self.backend.key(usage, down, deadline);
             try self.delay_until(self.backend.now() +| 10, deadline);
         }
     };
@@ -366,6 +385,22 @@ const Matcher = struct {
         return null;
     }
 };
+
+const KeyStroke = struct {
+    key: abi.KeyUsageCode,
+    shift: bool = false,
+    altgr: bool = false,
+};
+
+fn resolve_key(name: []const u8) !abi.KeyUsageCode {
+    for (std.enums.values(abi.KeyUsageCode)) |usage| {
+        if (std.ascii.eqlIgnoreCase(name, @tagName(usage))) {
+            return usage;
+        }
+    }
+
+    return error.UnsupportedKey;
+}
 
 fn make_prefix(needle: []const u8, prefix: []usize) void {
     prefix[0] = 0;

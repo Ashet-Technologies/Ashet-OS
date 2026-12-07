@@ -90,13 +90,11 @@ jobs:
             "$KERNEL_TARGET"
 
       - name: Build and test the script runner
-        if: matrix.platform.runner != 'x86-hosted-linux'
         working-directory: src/testsuite
         run: |
           zig build test install
 
-      - name: Run QEMU smoke script
-        if: matrix.platform.runner != 'x86-hosted-linux'
+      - name: Run smoke script
         env:
           RUN_TARGET: ${{ matrix.platform.runner }}
         run: |
@@ -105,30 +103,6 @@ jobs:
             --artifacts-dir zig-out/smoke-test \
             --boot-timeout  20s \
             tests/scripts/bios.smoke
-
-      # The hosted kernel runs natively and exposes VNC for its display.
-      - name: Check native Linux boot
-        if: matrix.platform.runner == 'x86-hosted-linux'
-        shell: bash
-        run: |
-          mkdir -p zig-out/smoke-test
-          log=zig-out/smoke-test/kernel.log
-          status=0
-          timeout 20s zig-out/x86-hosted-linux/kernel.elf \
-            'drive;zig-out/x86-hosted-linux/disk.img;ro' \
-            'video;vnc;640;400;127.0.0.1;5900' 2>&1 | tee "$log" || status=$?
-
-          if [[ "$status" != 0 && "$status" != 124 ]]; then
-            exit "$status"
-          fi
-          if ! grep -F "classic desktop ready!" "$log"; then
-            echo "kernel failed to start desktop application!" 1>&2
-            exit 1
-          fi
-          if grep -Fi "Panic:" "$log"; then
-            echo "kernel had a panic!" 1>&2
-            exit 1
-          fi
 
       - name: Upload smoke test artifacts
         if: always()

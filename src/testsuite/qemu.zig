@@ -2,6 +2,7 @@
 //! syslog. The syslog stream is recorded for artifacts and console assertions.
 
 const std = @import("std");
+const abi = @import("ashet-abi");
 const zqmp = @import("zqmp");
 const config = @import("config.zig");
 const diagnostics = @import("diagnostics.zig");
@@ -18,6 +19,8 @@ const command_timeout = 5_000;
 pub const log_name = "qemu.log";
 
 pub const Qemu = struct {
+    pub const health_interval_ms = 250;
+
     io: Io,
     allocator: std.mem.Allocator,
     dir: Io.Dir,
@@ -227,12 +230,12 @@ pub const Qemu = struct {
         try self.input(events.items, deadline);
     }
 
-    pub fn validate_key(_: *Qemu, name: []const u8) !void {
-        _ = try qkey(name);
+    pub fn validate_key(_: *Qemu, usage: abi.KeyUsageCode) !void {
+        _ = try qkey(usage);
     }
 
-    pub fn key(self: *Qemu, name: []const u8, down: bool, deadline: i64) !void {
-        const code = try qkey(name);
+    pub fn key(self: *Qemu, usage: abi.KeyUsageCode, down: bool, deadline: i64) !void {
+        const code = try qkey(usage);
         const event: Input = .{
             .common = .{},
             .variant = .{
@@ -265,7 +268,7 @@ pub const Qemu = struct {
         };
         errdefer allocator.free(bytes);
 
-        return .{ .rgb = try image.Rgb.from_ppm(bytes), .storage = bytes };
+        return .{ .frame = .{ .rgb = try image.Rgb.from_ppm(bytes) }, .storage = bytes };
     }
 
     fn input(self: *Qemu, events: []const Input, deadline: i64) !void {
@@ -479,44 +482,34 @@ fn button_event(code: QButton, down: bool) Input {
     };
 }
 
-fn qkey(name: []const u8) !QKey {
-    const aliases = .{
-        .@"return" = QKey.ret,
-        .enter = QKey.ret,
-        .escape = QKey.esc,
-        .space = QKey.spc,
-        .left_shift = QKey.shift,
-        .right_shift = QKey.shift_r,
-        .left_alt = QKey.alt,
-        .right_alt = QKey.alt_r,
-        .left_control = QKey.ctrl,
-        .right_control = QKey.ctrl_r,
-        .left_gui = QKey.meta_l,
-        .right_gui = QKey.meta_r,
-        .square_bracket_open = QKey.bracket_left,
-        .square_bracket_close = QKey.bracket_right,
-        .equals = QKey.equal,
-        .period = QKey.dot,
-        .kp_period = QKey.kp_decimal,
-        .non_us_backslash = QKey.less,
-        .non_us_hash = QKey.backslash,
-        .print_screen = QKey.print,
-        .page_up = QKey.pgup,
-        .page_down = QKey.pgdn,
-        .left_arrow = QKey.left,
-        .right_arrow = QKey.right,
-        .up_arrow = QKey.up,
-        .down_arrow = QKey.down,
+fn qkey(usage: abi.KeyUsageCode) !QKey {
+    // QMP uses different names for these physical keys.
+    return switch (usage) {
+        .enter => .ret,
+        .escape => .esc,
+        .space => .spc,
+        .left_shift => .shift,
+        .right_shift => .shift_r,
+        .left_alt => .alt,
+        .right_alt => .alt_r,
+        .left_control => .ctrl,
+        .right_control => .ctrl_r,
+        .left_gui => .meta_l,
+        .right_gui => .meta_r,
+        .square_bracket_open => .bracket_left,
+        .square_bracket_close => .bracket_right,
+        .equals => .equal,
+        .period => .dot,
+        .kp_period => .kp_decimal,
+        .non_us_backslash => .less,
+        .non_us_hash => .backslash,
+        .print_screen => .print,
+        .page_up => .pgup,
+        .page_down => .pgdn,
+        .left_arrow => .left,
+        .right_arrow => .right,
+        .up_arrow => .up,
+        .down_arrow => .down,
+        else => std.meta.stringToEnum(QKey, @tagName(usage)) orelse error.UnsupportedKey,
     };
-    inline for (@typeInfo(@TypeOf(aliases)).@"struct".field_names) |alias| {
-        if (std.ascii.eqlIgnoreCase(name, alias)) {
-            return @field(aliases, alias);
-        }
-    }
-    for (@typeInfo(QKey).@"enum".field_names) |code| {
-        if (std.ascii.eqlIgnoreCase(name, code)) {
-            return std.meta.stringToEnum(QKey, code).?;
-        }
-    }
-    return error.UnsupportedKey;
 }

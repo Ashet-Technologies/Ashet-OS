@@ -1,7 +1,9 @@
 const std = @import("std");
+const abi = @import("ashet-abi");
+const protocol = @import("hosted_protocol.zig");
 const config = @import("config.zig");
 const dsl = @import("dsl.zig");
-const Duration = @import("duration.zig").Duration;
+const duration = @import("duration.zig");
 const runner = @import("runner.zig");
 const maps = @import("keymaps");
 const image = @import("image.zig");
@@ -9,12 +11,12 @@ const image = @import("image.zig");
 const testing = std.testing;
 
 test "durations parse seconds and milliseconds within the u32 range" {
-    try testing.expectEqual(Duration.zero, try Duration.parse("0ms"));
-    try testing.expectEqual(Duration.from_milliseconds(250), try Duration.parse("250ms"));
-    try testing.expectEqual(Duration.from_milliseconds(5000), try Duration.parse("5s"));
+    try testing.expectEqual(duration.Duration.zero, try duration.Duration.parse("0ms"));
+    try testing.expectEqual(duration.Duration.from_milliseconds(250), try duration.Duration.parse("250ms"));
+    try testing.expectEqual(duration.Duration.from_milliseconds(5000), try duration.Duration.parse("5s"));
     try testing.expectEqual(
-        Duration.from_milliseconds(std.math.maxInt(u32)),
-        try Duration.parse("4294967295ms"),
+        duration.Duration.from_milliseconds(std.math.maxInt(u32)),
+        try duration.Duration.parse("4294967295ms"),
     );
 
     const invalid = [_][]const u8{
@@ -27,7 +29,7 @@ test "durations parse seconds and milliseconds within the u32 range" {
         "4294968s",
     };
     for (invalid) |text| {
-        try testing.expectError(error.InvalidDuration, Duration.parse(text));
+        try testing.expectError(error.InvalidDuration, duration.Duration.parse(text));
     }
 }
 
@@ -98,6 +100,86 @@ test "QEMU profile requires one of each socket placeholder and rejects malformed
     }
 }
 
+test "hosted profile appends the native transport arguments in order" {
+    const source =
+        \\[system]
+        \\driver=hosted
+        \\[hosted]
+        \\exe="./hosted kernel"
+        \\size=640x400
+        \\arg="drive;disk image;ro"
+        \\[symbols]
+        \\kernel=kernel.elf
+    ;
+
+    var arena = std.heap.ArenaAllocator.init(testing.allocator);
+    defer arena.deinit();
+
+    const allocator = arena.allocator();
+    var parser: config.Parser = .{ .allocator = allocator, .source = source };
+    const profile = try parser.parse();
+    const args = try profile.hosted_argv(allocator, 17);
+    const expected = [_][]const u8{
+        "./hosted kernel",
+        "drive;disk image;ro",
+        "video;shm;640;400;17",
+        "input;pipe;stdin",
+    };
+
+    try testing.expectEqual(expected.len, args.len);
+    for (expected, args) |argument, actual| {
+        try testing.expectEqualStrings(argument, actual);
+    }
+    try testing.expectEqualStrings("kernel.elf", profile.symbols.get("kernel").?);
+}
+
+test "hosted profile checks dimensions and rejects QEMU placeholders" {
+    const base = "[system]\ndriver=hosted\n[hosted]\nexe=kernel.elf\n";
+    const cases = [_]struct { source: []const u8, err: anyerror }{
+        .{ .source = base, .err = error.MissingScreenSize },
+        .{ .source = base ++ "size=640x0\n", .err = error.InvalidScreenSize },
+        .{ .source = base ++ "size=640x400x1\n", .err = error.InvalidScreenSize },
+        .{ .source = base ++ "size=32768x32768\n", .err = error.InvalidScreenSize },
+        .{ .source = base ++ "size=640x400\nsize=320x200\n", .err = error.DuplicateScreenSize },
+        .{ .source = base ++ "size=640x400\narg=$QMP\n", .err = error.UnexpectedQmp },
+        .{ .source = base ++ "size=640x400\narg=$SYSLOG\n", .err = error.UnexpectedSyslog },
+        .{ .source = base ++ "[qemu]\n", .err = error.ConflictingBackendSections },
+        .{ .source = "[system]\ndriver=hosted\n[qemu]\nexe=qemu\n", .err = error.MissingBackendSection },
+    };
+
+    var arena = std.heap.ArenaAllocator.init(testing.allocator);
+    defer arena.deinit();
+
+    for (cases) |case| {
+        var parser: config.Parser = .{ .allocator = arena.allocator(), .source = case.source };
+        try testing.expectError(case.err, parser.parse());
+    }
+}
+
+test "hosted input protocol encodes Ashet codes and both signed scroll axes" {
+    const cases = [_]struct { input: protocol.Input, bytes: protocol.Input.Record }{
+        .{
+            .input = .{ .key = .{ .usage = .enter, .down = true } },
+            .bytes = .{ 1, 1, 0x28, 0, 0, 0, 0, 0 },
+        },
+        .{
+            .input = .{ .motion = .{ .x = -127, .y = 32 } },
+            .bytes = .{ 2, 0, 0x81, 0xff, 32, 0, 0, 0 },
+        },
+        .{
+            .input = .{ .button = .{ .button = .left, .down = false } },
+            .bytes = .{ 3, 0, 1, 0, 0, 0, 0, 0 },
+        },
+        .{
+            .input = .{ .scroll = .{ .x = -1, .y = 1 } },
+            .bytes = .{ 4, 0, 0xff, 0xff, 1, 0, 0, 0 },
+        },
+    };
+    for (cases) |case| {
+        try testing.expectEqual(case.bytes, case.input.encode());
+    }
+}
+
 test "DSL parses nested loops, aliases, strings, and both scroll forms" {
     const source =
         \\wait 5s # idle
@@ -107,7 +189,7 @@ test "DSL parses nested loops, aliases, strings, and both scroll forms" {
         \\}
         \\mouse scroll 50
         \\mouse scroll 50 25
-        \\type "Hello, \"World\" #1" Return
+        \\type "Hello, \"World\" #1" enter
         \\screenshot "nested/my photo.abm"
     ;
 
@@ -118,13 +200,13 @@ test "DSL parses nested loops, aliases, strings, and both scroll forms" {
     const script = try parser.parse();
 
     try testing.expectEqual(6, script.len);
-    try testing.expectEqual(Duration.from_milliseconds(5000), script[0].action.delay);
+    try testing.expectEqual(duration.Duration.from_milliseconds(5000), script[0].action.delay);
 
     const outer = script[1].action.repeat.body;
     const inner = outer[0].action.repeat.body;
     try testing.expectEqual(.left, inner[0].action.button.button);
     try testing.expectEqual(-50, outer[1].action.move.delta.y);
-    try testing.expectEqual(Duration.from_milliseconds(250), outer[1].action.move.duration);
+    try testing.expectEqual(duration.Duration.from_milliseconds(250), outer[1].action.move.duration);
 
     try testing.expectEqual(dsl.Delta{ .x = 0, .y = 50 }, script[2].action.scroll);
     try testing.expectEqual(dsl.Delta{ .x = 50, .y = 25 }, script[3].action.scroll);
@@ -132,7 +214,7 @@ test "DSL parses nested loops, aliases, strings, and both scroll forms" {
     const inputs = script[4].action.type_text;
     try testing.expectEqual(2, inputs.len);
     try testing.expectEqualStrings("Hello, \"World\" #1", inputs[0].text);
-    try testing.expectEqualStrings("Return", inputs[1].key);
+    try testing.expectEqualStrings("enter", inputs[1].key);
     try testing.expectEqualStrings("nested/my photo.abm", script[5].action.screenshot);
 }
 
@@ -167,10 +249,12 @@ test "DSL rejects extra arguments at the first unexpected token" {
     }
 }
 
-// Model time and serial output without starting QEMU.
+// Model time and console output without launching a guest.
 const Fake = struct {
+    pub const health_interval_ms = 250;
+
     const KeyEvent = struct {
-        name: []const u8,
+        usage: abi.KeyUsageCode,
         down: bool,
     };
 
@@ -231,16 +315,16 @@ const Fake = struct {
         self.transitions += 1;
     }
 
-    pub fn validate_key(_: *Fake, _: []const u8) !void {}
+    pub fn validate_key(_: *Fake, _: abi.KeyUsageCode) !void {}
 
-    pub fn key(self: *Fake, name: []const u8, down: bool, _: i64) !void {
-        self.key_events[self.key_changes] = .{ .name = name, .down = down };
+    pub fn key(self: *Fake, usage: abi.KeyUsageCode, down: bool, _: i64) !void {
+        self.key_events[self.key_changes] = .{ .usage = usage, .down = down };
         self.key_changes += 1;
     }
 
     pub fn capture(_: *Fake, allocator: std.mem.Allocator, _: i64) !image.Capture {
         const bytes = try allocator.dupe(u8, &.{ 0xff, 0xff, 0xff });
-        return .{ .rgb = .{ .width = 1, .height = 1, .pixels = bytes }, .storage = bytes };
+        return .{ .frame = .{ .rgb = .{ .width = 1, .height = 1, .pixels = bytes } }, .storage = bytes };
     }
 };
 
@@ -258,7 +342,7 @@ test "boot, actions, and independent console cursors work across short reads" {
         \\  mouse lmb up
         \\}
         \\mouse scroll -2 1
-        \\type "H" Return
+        \\type "H" enter
         \\screenshot result.abm
     ;
 
@@ -286,7 +370,7 @@ test "boot, actions, and independent console cursors work across short reads" {
     try testing.expectEqual(dsl.Delta{ .x = -2, .y = 1 }, fake.wheel_delta);
     try testing.expectEqual(4, fake.transitions);
     try testing.expectEqual(6, fake.key_changes);
-    try testing.expectEqualStrings("Return", fake.key_events[5].name);
+    try testing.expectEqual(abi.KeyUsageCode.enter, fake.key_events[5].usage);
 
     const screenshot = try temp.dir.readFileAlloc(testing.io, "result.abm", testing.allocator, .limited(32));
     defer testing.allocator.free(screenshot);
@@ -295,7 +379,7 @@ test "boot, actions, and independent console cursors work across short reads" {
 
 test "type sends interleaved text and named keys in script order" {
     const source =
-        \\type f3, "foo", tab, tab, Return, "hello", tab
+        \\type F3, "foo", tab, tab, enter, "hello", tab
         \\type f4 tab
         \\type "a","b"
     ;
@@ -315,35 +399,40 @@ test "type sends interleaved text and named keys in script order" {
     };
     try machine.run(script, 100);
 
-    const expected = [_][]const u8{
-        "f3",
-        "f",
-        "o",
-        "o",
-        "tab",
-        "tab",
-        "Return",
-        "h",
-        "e",
-        "l",
-        "l",
-        "o",
-        "tab",
-        "f4",
-        "tab",
-        "a",
-        "b",
+    const expected = [_]abi.KeyUsageCode{
+        .f3, .f, .o, .o, .tab, .tab, .enter, .h, .e, .l, .l, .o, .tab, .f4, .tab, .a, .b,
     };
 
     try testing.expectEqual(expected.len * 2, fake.key_changes);
-    for (expected, 0..) |name, index| {
+    for (expected, 0..) |usage, index| {
         const press = fake.key_events[index * 2];
         const release = fake.key_events[index * 2 + 1];
 
-        try testing.expectEqualStrings(name, press.name);
-        try testing.expectEqualStrings(name, release.name);
+        try testing.expectEqual(usage, press.usage);
+        try testing.expectEqual(usage, release.usage);
         try testing.expect(press.down);
         try testing.expect(!release.down);
+    }
+}
+
+test "type rejects key aliases before sending any events for the statement" {
+    var arena = std.heap.ArenaAllocator.init(testing.allocator);
+    defer arena.deinit();
+
+    for ([_][]const u8{ "Return", "ret" }) |name| {
+        const source = try std.fmt.allocPrint(arena.allocator(), "type \"before\" {s}\n", .{name});
+        var parser: dsl.Parser = .{ .allocator = arena.allocator(), .source = source };
+        const script = try parser.parse();
+
+        var fake: Fake = .{};
+        var machine: runner.Runner(Fake) = .{
+            .backend = &fake,
+            .allocator = testing.allocator,
+            .output = .{ .io = testing.io, .dir = std.Io.Dir.cwd() },
+            .timeouts = .{},
+        };
+        try testing.expectError(error.UnsupportedKey, machine.run(script, 100));
+        try testing.expectEqual(0, fake.key_changes);
     }
 }
 
@@ -408,4 +497,20 @@ test "PPM conversion preserves dimensions and whitespace-valued pixels" {
 
     try testing.expectEqualSlices(u8, &.{ 0x74, 0x8b, 0x19, 0x48, 2, 0, 1, 0, 0, 0, 0, 0, 8, 63 }, out.buffered());
     try testing.expectError(error.InvalidPpm, image.Rgb.from_ppm("P6\n1 1\n255\n\x00"));
+}
+
+test "hosted screen tracks publication and preserves exact palette bytes in ABM" {
+    const size = try protocol.ScreenSize.init(2, 1);
+    var header: [protocol.Screen.header_size]u8 = undefined;
+    protocol.Screen.initialize(&header, size);
+    try testing.expectEqualSlices(u8, &.{ 0xab, 0x1c, 0x39, 0x5b, 1, 0, 2, 0, 1, 0, 0, 0 }, &header);
+    try testing.expect(!protocol.Screen.published(&header));
+    header[10] = 1;
+    try testing.expect(protocol.Screen.published(&header));
+
+    const frame: image.Ashet = .{ .width = size.width, .height = size.height, .pixels = &.{ 0xff, 0x20 } };
+    var storage: [14]u8 = undefined;
+    var out: std.Io.Writer = .fixed(&storage);
+    try frame.write_abm(&out);
+    try testing.expectEqualSlices(u8, &.{ 0x74, 0x8b, 0x19, 0x48, 2, 0, 1, 0, 0, 0, 0, 0, 0xff, 0x20 }, out.buffered());
 }
