@@ -357,7 +357,9 @@ test "barrier, startup, console, and script deadlines give distinct failures" {
         .{ .source = "", .console = "boot", .err = error.BootTimeout },
         .{ .source = "wait \"never\"\n", .console = "classic desktop ready!", .err = error.ConsoleTimeout },
         .{ .source = "wait 1s\n", .console = "classic desktop ready!", .err = error.ScriptTimeout },
+        .{ .source = "wait \"READY!\"\n", .console = "classic desktop ready!", .err = error.ConsoleTimeout },
         .{ .source = "", .console = "boot Kernel Panic: fault", .err = error.KernelPanic },
+        .{ .source = "", .console = "boot PANIC: fault", .err = error.KernelPanic },
     };
 
     var arena = std.heap.ArenaAllocator.init(testing.allocator);

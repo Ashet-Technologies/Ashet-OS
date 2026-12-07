@@ -10,7 +10,7 @@ const image = @import("image.zig");
 const Allocator = std.mem.Allocator;
 
 const ready_marker = "classic desktop ready!";
-const panic_marker = "Kernel Panic:";
+const panic_marker = "panic:";
 const poll_ms = 20;
 const health_ms = 250;
 const mouse_interval_ms = 16;
@@ -39,7 +39,11 @@ pub fn Runner(comptime Backend: type) type {
         assertion_cursor: u64 = 0,
 
         next_health: i64 = std.math.minInt(i64),
-        panic_match: Matcher = .{ .needle = panic_marker, .prefix = &panic_prefix },
+        panic_match: Matcher = .{
+            .needle = panic_marker,
+            .prefix = &panic_prefix,
+            .ignore_ascii_case = true,
+        },
 
         const Self = @This();
 
@@ -324,6 +328,8 @@ pub fn Runner(comptime Backend: type) type {
 const Matcher = struct {
     needle: []const u8,
     prefix: []const usize,
+    // Case-insensitive matchers use a lowercase needle and prefix table.
+    ignore_ascii_case: bool = false,
 
     // Retain a partial match across short reads and subsequent scans.
     cursor: u64 = 0,
@@ -344,7 +350,11 @@ const Matcher = struct {
 
             for (buffer[0..got]) |byte| {
                 self.cursor += 1;
-                self.matched = next_match_length(self.needle, self.prefix, self.matched, byte);
+                const match_byte = if (self.ignore_ascii_case)
+                    std.ascii.toLower(byte)
+                else
+                    byte;
+                self.matched = next_match_length(self.needle, self.prefix, self.matched, match_byte);
 
                 if (self.matched == self.needle.len) {
                     self.matched = self.prefix[self.matched - 1];
