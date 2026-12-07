@@ -2,7 +2,7 @@ name: Smoke Test
 
 env:
   ZIG_VERSION: "0.17.1"
-  ZIG_PKG_DIR: ${{ github.workspace }}/zig-pkg
+  ZIG_LOCAL_PKG_DIR: ${{ github.workspace }}/zig-pkg
 
 on:
   push:
@@ -49,7 +49,7 @@ jobs:
       - name: Cache Zig package cache
         uses: actions/cache@v4
         with:
-          path: ${{ env.ZIG_PKG_DIR }}
+          path: ${{ env.ZIG_LOCAL_PKG_DIR }}
           key: zig-pkg-cache-${{ env.ZIG_VERSION }}-${{ steps.zig-pkg-cache-key.outputs.key }}
           restore-keys: |
             zig-pkg-cache-${{ env.ZIG_VERSION }}-
@@ -67,8 +67,7 @@ jobs:
           RUN_TARGET: ${{ matrix.platform.runner }}
           OPTIMIZE_KERNEL: ${{ matrix.optimize_kernel }}
         run: |
-          zig build --pkg-dir "$ZIG_PKG_DIR" \
-            -Doptimize-kernel="$OPTIMIZE_KERNEL" \
+          zig build -Doptimize-kernel="$OPTIMIZE_KERNEL" \
             -Dmachine="$RUN_TARGET" \
             "$KERNEL_TARGET"
 
@@ -76,7 +75,7 @@ jobs:
         if: matrix.platform.runner != 'x86-hosted-linux'
         working-directory: src/testsuite
         run: |
-          zig build --pkg-dir "$ZIG_PKG_DIR" test install
+          zig build test install
 
       - name: Run QEMU smoke script
         if: matrix.platform.runner != 'x86-hosted-linux'
