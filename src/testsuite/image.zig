@@ -2,6 +2,7 @@
 
 const std = @import("std");
 const abi = @import("ashet-abi");
+const diagnostics = @import("diagnostics.zig");
 
 /// Owns the backing pixels referenced by rgb.
 pub const Capture = struct {
@@ -24,20 +25,30 @@ pub const Output = struct {
         // Close the capture before publishing it so the final path only holds
         // a complete screenshot.
         {
-            const file = try self.dir.createFile(self.io, temporary, .{});
+            const file = self.dir.createFile(self.io, temporary, .{}) catch |err| {
+                return diagnostics.path_error("create temporary screenshot", temporary, err);
+            };
             defer file.close(self.io);
 
             var buffer: [4096]u8 = undefined;
             var writer = file.writerStreaming(self.io, &buffer);
-            try rgb.write_abm(&writer.interface);
-            try writer.interface.flush();
+            rgb.write_abm(&writer.interface) catch |err| {
+                return diagnostics.path_error("write temporary screenshot", temporary, err);
+            };
+            writer.interface.flush() catch |err| {
+                return diagnostics.path_error("flush temporary screenshot", temporary, err);
+            };
         }
 
         if (std.fs.path.dirname(path)) |parent| {
-            try self.dir.createDirPath(self.io, parent);
+            self.dir.createDirPath(self.io, parent) catch |err| {
+                return diagnostics.path_error("create screenshot directory", parent, err);
+            };
         }
 
-        try self.dir.rename(temporary, self.dir, path, self.io);
+        self.dir.rename(temporary, self.dir, path, self.io) catch |err| {
+            return diagnostics.path_error("publish screenshot", path, err);
+        };
     }
 };
 

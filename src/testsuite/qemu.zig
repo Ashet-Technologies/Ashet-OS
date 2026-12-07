@@ -4,6 +4,7 @@
 const std = @import("std");
 const zqmp = @import("zqmp");
 const config = @import("config.zig");
+const diagnostics = @import("diagnostics.zig");
 const dsl = @import("dsl.zig");
 const image = @import("image.zig");
 
@@ -14,6 +15,7 @@ const QKey = zqmp.qapi.types.QKeyCode;
 const QButton = zqmp.qapi.types.InputButton;
 
 const command_timeout = 5_000;
+pub const log_name = "qemu.log";
 
 pub const Qemu = struct {
     io: Io,
@@ -52,10 +54,14 @@ pub const Qemu = struct {
         run_dir: Io.Dir,
         scratch_path: []const u8,
     ) !void {
-        const console = try run_dir.createFile(io, "console.log", .{ .read = true });
+        const console = run_dir.createFile(io, "console.log", .{ .read = true }) catch |err| {
+            return diagnostics.path_error("create console log", "console.log", err);
+        };
         errdefer console.close(io);
 
-        const qemu_log = try run_dir.createFile(io, "qemu.log", .{});
+        const qemu_log = run_dir.createFile(io, log_name, .{}) catch |err| {
+            return diagnostics.path_error("create QEMU log", log_name, err);
+        };
         defer qemu_log.close(io);
 
         const screenshot_path = try std.fs.path.join(allocator, &.{ scratch_path, "screen.ppm" });
@@ -76,6 +82,16 @@ pub const Qemu = struct {
         const args = try profile.argv(allocator, syslog.descriptor, qmp.descriptor);
         defer allocator.free(args);
 
+        const child = std.process.spawn(io, .{
+            .argv = args,
+            .environ_map = env,
+            .stdin = .ignore,
+            .stdout = .{ .file = qemu_log },
+            .stderr = .{ .file = qemu_log },
+        }) catch |err| {
+            return diagnostics.path_error("launch QEMU executable", profile.executable, err);
+        };
+
         self.* = .{
             .io = io,
             .allocator = allocator,
@@ -85,13 +101,7 @@ pub const Qemu = struct {
             .socket_dir = socket_dir,
             .syslog_listener = syslog.server,
             .qmp_listener = qmp.server,
-            .child = try std.process.spawn(io, .{
-                .argv = args,
-                .environ_map = env,
-                .stdin = .ignore,
-                .stdout = .{ .file = qemu_log },
-                .stderr = .{ .file = qemu_log },
-            }),
+            .child = child,
         };
     }
 
@@ -247,7 +257,12 @@ pub const Qemu = struct {
 
         try self.request(.screendump, .{ .filename = self.screenshot_path, .format = .ppm }, deadline);
 
-        const bytes = try self.dir.readFileAlloc(self.io, ppm, allocator, .limited(64 * 1024 * 1024));
+        const bytes = self.dir.readFileAlloc(self.io, ppm, allocator, .limited(64 * 1024 * 1024)) catch |err| {
+            self.error_detail = std.fmt.bufPrint(&self.error_buffer, "reading QEMU screenshot \"{f}\"", .{
+                std.zig.fmtString(self.screenshot_path),
+            }) catch self.screenshot_path;
+            return err;
+        };
         errdefer allocator.free(bytes);
 
         return .{ .rgb = try image.Rgb.from_ppm(bytes), .storage = bytes };
@@ -415,7 +430,10 @@ fn listen(io: Io, allocator: std.mem.Allocator, dir: []const u8, name: []const u
     const descriptor = try std.fmt.allocPrint(allocator, "unix:{s},server=off", .{path});
     errdefer allocator.free(descriptor);
 
-    return .{ .server = try address.listen(io, .{}), .descriptor = descriptor };
+    const server = address.listen(io, .{}) catch |err| {
+        return diagnostics.path_error("bind QEMU socket", path, err);
+    };
+    return .{ .server = server, .descriptor = descriptor };
 }
 
 fn create_socket_directory(io: Io, allocator: std.mem.Allocator) ![]const u8 {
@@ -431,11 +449,11 @@ fn create_socket_directory(io: Io, allocator: std.mem.Allocator) ![]const u8 {
         const path = try std.fmt.allocPrint(allocator, "/tmp/ashet-qemu-{s}", .{&std.fmt.hex(nonce)});
 
         Io.Dir.createDirAbsolute(io, path, permissions) catch |err| {
-            allocator.free(path);
+            defer allocator.free(path);
             if (err == error.PathAlreadyExists) {
                 continue;
             }
-            return err;
+            return diagnostics.path_error("create QEMU socket directory", path, err);
         };
 
         return path;

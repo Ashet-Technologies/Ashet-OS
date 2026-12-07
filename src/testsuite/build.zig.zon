@@ -16,6 +16,7 @@
         "build.zig.zon",
         "testsuite.zig",
         "config.zig",
+        "diagnostics.zig",
         "dsl.zig",
         "duration.zig",
         "keymaps.zig",

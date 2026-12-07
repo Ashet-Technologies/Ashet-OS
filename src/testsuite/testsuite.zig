@@ -3,6 +3,7 @@
 const std = @import("std");
 const args_parser = @import("args");
 const config = @import("config.zig");
+const diagnostics = @import("diagnostics.zig");
 const dsl = @import("dsl.zig");
 const Duration = @import("duration.zig").Duration;
 const runner = @import("runner.zig");
@@ -111,29 +112,39 @@ fn run(init: std.process.Init, options: Options) !void {
     const cwd = std.Io.Dir.cwd();
 
     // Validate the profile and script before creating artifacts or starting QEMU.
-    const profile_source = try cwd.readFileAlloc(io, options.config_path, allocator, .unlimited);
+    const profile_source = cwd.readFileAlloc(io, options.config_path, allocator, .unlimited) catch |err| {
+        return diagnostics.path_error("read config", options.config_path, err);
+    };
     var config_parser: config.Parser = .{ .allocator = allocator, .source = profile_source };
     const profile = config_parser.parse() catch |err| {
         std.debug.print("{s}:{d}: {t}\n", .{ options.config_path, config_parser.error_line, err });
         return error.Reported;
     };
 
-    const source = try cwd.readFileAlloc(io, options.script, allocator, .unlimited);
+    const source = cwd.readFileAlloc(io, options.script, allocator, .unlimited) catch |err| {
+        return diagnostics.path_error("read script", options.script, err);
+    };
     var parser: dsl.Parser = .{ .allocator = allocator, .source = source };
     const statements = parser.parse() catch |err| {
         report(options.script, parser.error_location, err, null, null);
         return error.Reported;
     };
 
-    const artifacts = try create_artifacts(io, allocator, options.artifacts_dir);
-    var dir = try cwd.openDir(io, artifacts, .{});
+    const artifacts = create_artifacts(io, allocator, options.artifacts_dir) catch |err| {
+        return diagnostics.path_error("create a run directory under", options.artifacts_dir, err);
+    };
+    var dir = cwd.openDir(io, artifacts, .{}) catch |err| {
+        return diagnostics.path_error("open run directory", artifacts, err);
+    };
     defer dir.close(io);
     std.debug.print("Artifacts: {s}\n", .{artifacts});
 
     // Keep QEMU's temporary disk overlay and intermediate captures together.
-    try dir.createDir(io, ".scratch", .default_dir);
-    defer dir.deleteTree(io, ".scratch") catch {};
     const scratch = try std.fs.path.join(allocator, &.{ artifacts, ".scratch" });
+    dir.createDir(io, ".scratch", .default_dir) catch |err| {
+        return diagnostics.path_error("create scratch directory", scratch, err);
+    };
+    defer dir.deleteTree(io, ".scratch") catch {};
     try init.environ_map.put("TMPDIR", scratch);
 
     const boot_deadline = std.Io.Clock.awake.now(io).toMilliseconds() +| options.timeouts.boot.milliseconds();
@@ -143,6 +154,7 @@ fn run(init: std.process.Init, options: Options) !void {
 
     backend.connect(boot_deadline) catch |err| {
         report(options.script, null, err, backend.error_detail, null);
+        print_qemu_log(io, dir);
         return error.Reported;
     };
 
@@ -153,7 +165,9 @@ fn run(init: std.process.Init, options: Options) !void {
         .output = .{ .io = io, .dir = dir },
     };
     machine.run(statements, boot_deadline) catch |err| {
-        report(options.script, machine.location, err, backend.error_detail, machine.console_pattern);
+        if (err != error.Reported) {
+            report(options.script, machine.location, err, backend.error_detail, machine.console_pattern);
+        }
         return error.Reported;
     };
 
@@ -163,6 +177,27 @@ fn run(init: std.process.Init, options: Options) !void {
     };
 
     std.debug.print("PASS {s}\n", .{options.script});
+}
+
+// QEMU opens the images and firmware named in its arguments. It may exit
+// before connecting to either socket, so surface its own diagnostic in CI.
+fn print_qemu_log(io: std.Io, dir: std.Io.Dir) void {
+    const file = dir.openFile(io, qemu.log_name, .{}) catch return;
+    defer file.close(io);
+
+    const size = file.length(io) catch return;
+    var buffer: [4096]u8 = undefined;
+    const offset = size -| buffer.len;
+    const len = file.readPositionalAll(io, &buffer, offset) catch return;
+    if (len == 0) {
+        return;
+    }
+
+    std.debug.print("QEMU diagnostics ({s}):\n", .{qemu.log_name});
+    var lines = std.mem.tokenizeScalar(u8, buffer[0..len], '\n');
+    while (lines.next()) |line| {
+        std.debug.print("  {s}\n", .{line});
+    }
 }
 
 fn create_artifacts(io: std.Io, allocator: std.mem.Allocator, root: []const u8) ![]const u8 {
