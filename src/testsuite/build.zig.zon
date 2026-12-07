@@ -1,0 +1,31 @@
+.{
+    .name = .testsuite,
+    .version = "0.1.0",
+    .fingerprint = 0x4d60bef2d9c2c5c8,
+    .minimum_zig_version = "0.17.1",
+    .dependencies = .{
+        .args = .{
+            .url = "git+https://github.com/ikskuh/zig-args#ad3c89ecdb2979b8b5d52b43b78e79bf51293235",
+            .hash = "args-0.0.0-CiLiqmHiAABlN6icC9sZHdp8HVplOXDxuUNz2VUY_K2X",
+        },
+        .zqmp = .{ .path = "../../vendor/zqmp" },
+        .ashet_abi = .{ .path = "../abi" },
+    },
+    .paths = .{
+        "build.zig",
+        "build.zig.zon",
+        "testsuite.zig",
+        "config.zig",
+        "diagnostics.zig",
+        "dsl.zig",
+        "duration.zig",
+        "keymaps.zig",
+        "runner.zig",
+        "qemu.zig",
+        "hosted.zig",
+        "hosted_protocol.zig",
+        "image.zig",
+        "tests.zig",
+        "README.md",
+    },
+}

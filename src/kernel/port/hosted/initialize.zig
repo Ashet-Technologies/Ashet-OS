@@ -65,6 +65,7 @@ pub fn initialize(comptime video_drivers: std.StaticStringMap(VideoDriverCtor)) 
         "dummy",
         "vnc",
         "sdl",
+        "shm",
     };
 
     comptime for (shared_video_drivers) |dri| {
@@ -85,6 +86,7 @@ pub fn initialize(comptime video_drivers: std.StaticStringMap(VideoDriverCtor)) 
 
     var video_out_index: usize = 0;
     var any_sdl_output: bool = false;
+    var has_pipe_input = false;
 
     const cli = args_parser.parseForCurrentProcess(KernelOptions, process_init, .print) catch std.process.exit(1);
     kernel_options = cli.options;
@@ -112,6 +114,22 @@ pub fn initialize(comptime video_drivers: std.StaticStringMap(VideoDriverCtor)) 
             driver.* = try ashet.drivers.block.Host_Disk_Image.init(file, mode);
 
             ashet.drivers.install(&driver.driver);
+        } else if (std.mem.eql(u8, component, "input")) {
+            const kind = iter.next() orelse badKernelOption("input", "missing input device type", .{});
+            const source = iter.next() orelse badKernelOption("input", "missing input source", .{});
+            if (!std.mem.eql(u8, kind, "pipe") or !std.mem.eql(u8, source, "stdin") or iter.next() != null) {
+                badKernelOption("input", "expected input;pipe;stdin", .{});
+            }
+            if (has_pipe_input) {
+                badKernelOption("input", "stdin pipe is already installed", .{});
+            }
+
+            const input = try global_memory.create(ashet.drivers.input.Host_Pipe_Input);
+            input.init(io(), .stdin()) catch |err| {
+                badKernelOption("input", "could not install stdin pipe: {t}", .{err});
+            };
+            ashet.drivers.install(&input.driver);
+            has_pipe_input = true;
         } else if (std.mem.eql(u8, component, "video")) {
             // "video:<type>:<width>:<height>:<args>"
             const device_type = iter.next() orelse badKernelOption("video", "missing video device type", .{});
@@ -141,6 +159,20 @@ pub fn initialize(comptime video_drivers: std.StaticStringMap(VideoDriverCtor)) 
                 );
 
                 ashet.drivers.install(&server.screen.driver);
+            } else if (std.mem.eql(u8, device_type, "shm")) {
+                const handle_str = iter.next() orelse badKernelOption("video", "missing shared screen handle", .{});
+                if (iter.next() != null) {
+                    badKernelOption("video", "expected video;shm;<width>;<height>;<handle>", .{});
+                }
+                const file = parse_screen_file(handle_str) catch {
+                    badKernelOption("video", "bad shared screen handle '{s}'", .{handle_str});
+                };
+
+                const screen = try global_memory.create(ashet.drivers.video.Host_SHM_Output);
+                screen.* = ashet.drivers.video.Host_SHM_Output.init(io(), global_memory, file, res_x, res_y) catch |err| {
+                    badKernelOption("video", "could not install shared screen: {t}", .{err});
+                };
+                ashet.drivers.install(&screen.driver);
             } else if (std.mem.eql(u8, device_type, "sdl")) {
                 if (sdl_enabled) {
                     const display = try SDL_Display.init(
@@ -185,6 +217,22 @@ pub fn initialize(comptime video_drivers: std.StaticStringMap(VideoDriverCtor)) 
             thread.detach();
         }
     }
+}
+
+fn parse_screen_file(value: []const u8) !std.Io.File {
+    const raw = try std.fmt.parseInt(usize, value, 10);
+    if (raw < 3) {
+        return error.InvalidScreenHandle;
+    }
+
+    // The launcher passes the inherited handle using its native representation.
+    const Handle = std.Io.File.Handle;
+    const handle: Handle = switch (@typeInfo(Handle)) {
+        .pointer => @ptrFromInt(raw),
+        .int => std.math.cast(Handle, raw) orelse return error.InvalidScreenHandle,
+        else => @compileError("unsupported hosted file handle type"),
+    };
+    return .{ .handle = handle, .flags = .{ .nonblocking = false } };
 }
 
 pub fn debug_write(msg: []const u8) void {

@@ -1,0 +1,334 @@
+//! Launch profiles for the testsuite. Values are parsed as arguments without
+//! invoking a shell, and symbol paths are retained for diagnostic tooling.
+
+const std = @import("std");
+const protocol = @import("hosted_protocol.zig");
+
+pub const Driver = union(enum) {
+    qemu,
+    hosted: protocol.ScreenSize,
+};
+
+pub const Config = struct {
+    driver: Driver,
+    executable: []const u8,
+    args: []const Argument,
+    symbols: std.StringHashMapUnmanaged([]const u8),
+
+    pub fn argv(
+        self: Config,
+        allocator: std.mem.Allocator,
+        syslog: []const u8,
+        qmp: []const u8,
+    ) ![][]const u8 {
+        const result = try allocator.alloc([]const u8, self.args.len + 1);
+        result[0] = self.executable;
+
+        for (self.args, result[1..]) |arg, *slot| {
+            slot.* = switch (arg) {
+                .literal => |word| word,
+                .syslog => syslog,
+                .qmp => qmp,
+            };
+        }
+
+        return result;
+    }
+
+    pub fn hosted_argv(self: Config, allocator: std.mem.Allocator, screen_handle: usize) ![][]const u8 {
+        const size = self.driver.hosted;
+        const screen_arg = try std.fmt.allocPrint(allocator, "video;shm;{d};{d};{d}", .{
+            size.width, size.height, screen_handle,
+        });
+        errdefer allocator.free(screen_arg);
+
+        const result = try allocator.alloc([]const u8, self.args.len + 3);
+        result[0] = self.executable;
+        for (self.args, result[1..][0..self.args.len]) |arg, *slot| {
+            slot.* = arg.literal;
+        }
+        result[result.len - 2] = screen_arg;
+        result[result.len - 1] = "input;pipe;stdin";
+        return result;
+    }
+};
+
+pub const Argument = union(enum) {
+    literal: []const u8,
+    syslog,
+    qmp,
+};
+
+const Section = enum { system, qemu, hosted, symbols };
+
+pub const Parser = struct {
+    allocator: std.mem.Allocator,
+    source: []const u8,
+    error_line: usize = 1,
+
+    /// The config and its decoded values live in the caller's arena.
+    pub fn parse(self: *Parser) !Config {
+        var state: ParseState = .{};
+        var lines = std.mem.splitScalar(u8, self.source, '\n');
+        var line_number: usize = 0;
+
+        while (lines.next()) |raw_line| {
+            line_number += 1;
+            const line = std.mem.trim(u8, raw_line, " \t\r");
+            if (line.len == 0 or line[0] == '#') {
+                continue;
+            }
+
+            self.error_line = line_number;
+            try state.read_line(self.allocator, line);
+        }
+
+        return state.finish();
+    }
+};
+
+const ParseState = struct {
+    section: ?Section = null,
+    sections: std.EnumSet(Section) = .{},
+
+    driver: ?std.meta.Tag(Driver) = null,
+    executable: ?[]const u8 = null,
+    args: std.ArrayList(Argument) = .empty,
+    symbols: std.StringHashMapUnmanaged([]const u8) = .empty,
+    screen_size: ?protocol.ScreenSize = null,
+
+    has_syslog: bool = false,
+    has_qmp: bool = false,
+
+    fn read_line(self: *ParseState, allocator: std.mem.Allocator, line: []const u8) !void {
+        if (line[0] == '[') {
+            try self.read_section(line);
+            return;
+        }
+
+        const section = self.section orelse return error.ExpectedSection;
+        const equals = std.mem.indexOfScalar(u8, line, '=') orelse return error.ExpectedAssignment;
+        const key = std.mem.trimEnd(u8, line[0..equals], " \t");
+        if (key.len == 0 or std.mem.indexOfAny(u8, key, " \t#\x00") != null) {
+            return error.InvalidKey;
+        }
+
+        var words: Words = .{ .rest = line[equals + 1 ..] };
+        switch (section) {
+            .system => try self.read_system(allocator, key, &words),
+            .qemu, .hosted => try self.read_backend(section, allocator, key, &words),
+            .symbols => {
+                const path = try words.single(allocator);
+                const entry = try self.symbols.getOrPut(allocator, key);
+                if (entry.found_existing) {
+                    return error.DuplicateSymbol;
+                }
+                entry.value_ptr.* = path;
+            },
+        }
+    }
+
+    fn read_section(self: *ParseState, line: []const u8) !void {
+        const end = std.mem.indexOfScalar(u8, line, '#') orelse line.len;
+        const header = std.mem.trimEnd(u8, line[0..end], " \t");
+        if (!std.mem.endsWith(u8, header, "]")) {
+            return error.InvalidSection;
+        }
+
+        const name = header[1 .. header.len - 1];
+        const section = std.meta.stringToEnum(Section, name) orelse return error.UnknownSection;
+        if (self.sections.contains(section)) {
+            return error.DuplicateSection;
+        }
+        if ((section == .qemu and self.sections.contains(.hosted)) or
+            (section == .hosted and self.sections.contains(.qemu)))
+        {
+            return error.ConflictingBackendSections;
+        }
+
+        self.sections.insert(section);
+        self.section = section;
+    }
+
+    fn read_system(
+        self: *ParseState,
+        allocator: std.mem.Allocator,
+        key: []const u8,
+        words: *Words,
+    ) !void {
+        if (!std.mem.eql(u8, key, "driver")) {
+            return error.UnknownSystemKey;
+        }
+        if (self.driver != null) {
+            return error.DuplicateDriver;
+        }
+
+        const driver = try words.single(allocator);
+        self.driver = std.meta.stringToEnum(std.meta.Tag(Driver), driver) orelse return error.UnsupportedDriver;
+    }
+
+    fn read_backend(
+        self: *ParseState,
+        section: Section,
+        allocator: std.mem.Allocator,
+        key: []const u8,
+        words: *Words,
+    ) !void {
+        if (std.mem.eql(u8, key, "exe")) {
+            if (self.executable != null) {
+                return error.DuplicateExecutable;
+            }
+            self.executable = try words.single(allocator);
+            return;
+        }
+
+        if (section == .hosted and std.mem.eql(u8, key, "size")) {
+            if (self.screen_size != null) {
+                return error.DuplicateScreenSize;
+            }
+
+            const value = try words.single(allocator);
+            self.screen_size = try parse_screen_size(value);
+            return;
+        }
+
+        if (!std.mem.eql(u8, key, "arg")) {
+            return if (section == .qemu) error.UnknownQemuKey else error.UnknownHostedKey;
+        }
+
+        var word = try words.next(allocator) orelse return error.ExpectedArgument;
+        while (true) {
+            const arg = try self.parse_argument(section, word);
+            try self.args.append(allocator, arg);
+            word = try words.next(allocator) orelse break;
+        }
+    }
+
+    fn parse_argument(self: *ParseState, section: Section, word: []const u8) !Argument {
+        if (std.mem.eql(u8, word, "$SYSLOG")) {
+            if (section != .qemu) {
+                return error.UnexpectedSyslog;
+            }
+            if (self.has_syslog) {
+                return error.DuplicateSyslog;
+            }
+            self.has_syslog = true;
+            return .syslog;
+        }
+        if (std.mem.eql(u8, word, "$QMP")) {
+            if (section != .qemu) {
+                return error.UnexpectedQmp;
+            }
+            if (self.has_qmp) {
+                return error.DuplicateQmp;
+            }
+            self.has_qmp = true;
+            return .qmp;
+        }
+
+        return .{ .literal = word };
+    }
+
+    fn finish(self: ParseState) !Config {
+        const driver = self.driver orelse return error.MissingDriver;
+        const expected_section: Section = switch (driver) {
+            .qemu => .qemu,
+            .hosted => .hosted,
+        };
+        if (!self.sections.contains(expected_section)) {
+            return error.MissingBackendSection;
+        }
+
+        const executable = self.executable orelse return error.MissingExecutable;
+        const backend: Driver = switch (driver) {
+            .qemu => blk: {
+                if (!self.has_syslog) {
+                    return error.MissingSyslog;
+                }
+                if (!self.has_qmp) {
+                    return error.MissingQmp;
+                }
+                break :blk .qemu;
+            },
+            .hosted => .{ .hosted = self.screen_size orelse return error.MissingScreenSize },
+        };
+
+        return .{ .driver = backend, .executable = executable, .args = self.args.items, .symbols = self.symbols };
+    }
+};
+
+fn parse_screen_size(value: []const u8) !protocol.ScreenSize {
+    const split = std.mem.indexOfScalar(u8, value, 'x') orelse return error.InvalidScreenSize;
+    const width_text = value[0..split];
+    const height_text = value[split + 1 ..];
+    for ([_][]const u8{ width_text, height_text }) |component| {
+        for (component) |byte| {
+            if (!std.ascii.isDigit(byte)) {
+                return error.InvalidScreenSize;
+            }
+        }
+    }
+    const width = std.fmt.parseInt(u16, width_text, 10) catch return error.InvalidScreenSize;
+    const height = std.fmt.parseInt(u16, height_text, 10) catch return error.InvalidScreenSize;
+    return protocol.ScreenSize.init(width, height);
+}
+
+const Words = struct {
+    rest: []const u8,
+
+    fn single(self: *Words, allocator: std.mem.Allocator) ![]const u8 {
+        const word = try self.next(allocator) orelse return error.ExpectedValue;
+        const extra = try self.next(allocator);
+        if (word.len == 0 or extra != null) {
+            return error.ExpectedSingleValue;
+        }
+        return word;
+    }
+
+    fn next(self: *Words, allocator: std.mem.Allocator) !?[]const u8 {
+        self.rest = std.mem.trimStart(u8, self.rest, " \t");
+        if (self.rest.len == 0 or self.rest[0] == '#') {
+            return null;
+        }
+
+        var word: std.ArrayList(u8) = .empty;
+        errdefer word.deinit(allocator);
+
+        var index: usize = 0;
+        var quoted = false;
+        while (index < self.rest.len) : (index += 1) {
+            const byte = self.rest[index];
+            switch (byte) {
+                0 => return error.NulInValue,
+                '"' => quoted = !quoted,
+                ' ', '\t', '#' => {
+                    if (!quoted) {
+                        break;
+                    }
+                    try word.append(allocator, byte);
+                },
+                '\\' => {
+                    // Inside quotes, escape a quote or backslash. Elsewhere a
+                    // backslash belongs to the argument as written.
+                    if (quoted and index + 1 < self.rest.len) {
+                        const next_byte = self.rest[index + 1];
+                        if (next_byte == '"' or next_byte == '\\') {
+                            try word.append(allocator, next_byte);
+                            index += 1;
+                            continue;
+                        }
+                    }
+                    try word.append(allocator, byte);
+                },
+                else => try word.append(allocator, byte),
+            }
+        }
+
+        if (quoted) {
+            return error.UnclosedQuote;
+        }
+
+        self.rest = self.rest[index..];
+        return word.items;
+    }
+};

@@ -46,6 +46,7 @@ pub const video = struct {
     pub const Virtual_Video_Output = @import("video/Virtual_Video_Output.zig");
     pub const Host_VNC_Output = @import("video/Host_VNC_Output.zig");
     pub const Host_SDL_Output = @import("video/Host_SDL_Output.zig");
+    pub const Host_SHM_Output = @import("video/Host_SHM_Output.zig");
     pub const ILI9488 = @import("video/ILI9488.zig");
     pub const HSTX_DVI = @import("video/HSTX_DVI.zig");
     pub const HSTX_DVI_2 = @import("video/HSTX_DVI_2.zig");
@@ -70,6 +71,7 @@ pub const input = struct {
 
     pub const Host_VNC_Input = @import("input/Host_VNC_Input.zig");
     pub const Host_SDL_Input = @import("input/Host_SDL_Input.zig");
+    pub const Host_Pipe_Input = @import("input/Host_Pipe_Input.zig");
 
     pub const Generic_PS2_Device = @import("input/Generic_PS2_Device.zig");
     pub const PropIO_PS2_Device = @import("input/PropIO_PS2_Device.zig");
