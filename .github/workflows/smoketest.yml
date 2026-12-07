@@ -2,7 +2,7 @@ name: Smoke Test
 
 env:
   ZIG_VERSION: "0.17.1"
-  ZIG_PKG_DIR: ${{ github.workspace }}/zig-pkg
+  ZIG_LOCAL_PKG_DIR: ${{ github.workspace }}/zig-pkg
 
 on:
   push:
@@ -15,26 +15,28 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        # os: [ubuntu-latest, windows-latest]
-
-        # Do not smoke-test "arm-ashet-hc", as it isn't runnable on a VM!
+        # VHC requires the Ashet QEMU fork, and arm-ashet-hc requires hardware.
         platform:
-          # - arm-ashet-vhc # TODO(fqu): VHC requires our own QEMU fork!
           - kernel: rv32-qemu-virt
             runner: rv32-qemu-virt
+            qemu_package: qemu-system-riscv
+            qemu_executable: qemu-system-riscv32
           - kernel: x86-hosted-linux
             runner: x86-hosted-linux
           - kernel: x86-pc-generic
             runner: x86-pc-generic-bios
-          # TODO: Enable UEFI runner when q35/SATA works!
-          # - kernel: x86-pc-generic
-          #   runner: x86-pc-generic-uefi
+            qemu_package: qemu-system-x86
+            qemu_executable: qemu-system-x86_64
+          - kernel: x86-pc-generic
+            runner: x86-pc-generic-uefi
+            qemu_package: qemu-system-x86
+            qemu_executable: qemu-system-x86_64
 
         optimize_kernel:
           - false
           - true
 
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-26.04
 
     steps:
       - uses: actions/checkout@v4
@@ -53,38 +55,60 @@ jobs:
       - name: Cache Zig package cache
         uses: actions/cache@v4
         with:
-          path: ${{ env.ZIG_PKG_DIR }}
+          path: ${{ env.ZIG_LOCAL_PKG_DIR }}
           key: zig-pkg-cache-${{ env.ZIG_VERSION }}-${{ steps.zig-pkg-cache-key.outputs.key }}
           restore-keys: |
             zig-pkg-cache-${{ env.ZIG_VERSION }}-
           enableCrossOsArchive: true
 
-      - name: Install QEMU and Linux GUI dependencies
-        uses: awalsh128/cache-apt-pkgs-action@latest
-        with:
-          packages: qemu-system libgtk-3-dev libgl-dev
-          version: 1.1
+      - name: Install system dependencies
+        env:
+          QEMU_PACKAGE: ${{ matrix.platform.qemu_package }}
+          QEMU_EXECUTABLE: ${{ matrix.platform.qemu_executable }}
+        shell: bash
+        run: |
+          packages=(libgtk-3-dev libgl-dev)
+          if [[ -n "$QEMU_PACKAGE" ]]; then
+            packages+=("$QEMU_PACKAGE")
+          fi
+
+          sudo apt-get update
+          sudo apt-get install -y "${packages[@]}"
+
+          if [[ -n "$QEMU_EXECUTABLE" ]]; then
+            "$QEMU_EXECUTABLE" --version
+          fi
 
       - name: Build ${{ matrix.platform.kernel }}
+        env:
+          KERNEL_TARGET: ${{ matrix.platform.kernel }}
+          RUN_TARGET: ${{ matrix.platform.runner }}
+          OPTIMIZE_KERNEL: ${{ matrix.optimize_kernel }}
         run: |
-          zig build --pkg-dir "$ZIG_PKG_DIR" -Doptimize-kernel=${{ matrix.optimize_kernel }} ${{ matrix.platform.kernel }}
+          zig build -Doptimize-kernel="$OPTIMIZE_KERNEL" \
+            -Dmachine="$RUN_TARGET" \
+            "$KERNEL_TARGET"
 
-      - name: Perform Smoke Test ${{ matrix.platform.runner }}
+      - name: Build and test the script runner
+        working-directory: src/testsuite
         run: |
-          zig build --pkg-dir "$ZIG_PKG_DIR" -Doptimize-kernel=${{ matrix.optimize_kernel }} -Dgui=headless ${{ matrix.platform.runner }}
+          zig build test install
 
-          # this command is allowed to fail, we're doing checks by grep.
-          timeout 20s zig build --pkg-dir "$ZIG_PKG_DIR" -Doptimize-kernel=${{ matrix.optimize_kernel }} -Dmachine=${{ matrix.platform.runner }} -Dgui=headless run 2>&1 | tee kernel.log || true
+      - name: Run smoke script
+        env:
+          RUN_TARGET: ${{ matrix.platform.runner }}
+        run: |
+          src/testsuite/zig-out/bin/testsuite \
+            --config        "tests/configs/$RUN_TARGET.ini" \
+            --artifacts-dir zig-out/smoke-test \
+            --boot-timeout  20s \
+            tests/scripts/bios.smoke
 
-          # Test if the desktop application did start:
-          if ! grep -F "classic desktop ready!" kernel.log; then
-            echo "kernel failed to start desktop application!" 1>&2
-            false
-          fi
-
-          # Test that we didn't panic:
-          if grep -Fi "Panic:" kernel.log; then
-            # fail!
-            echo "kernel had a panic!" 1>&2
-            false
-          fi
+      - name: Upload smoke test artifacts
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: smoke-${{ matrix.platform.runner }}-optimize-${{ matrix.optimize_kernel }}
+          path: zig-out/smoke-test
+          if-no-files-found: ignore
+          retention-days: 7

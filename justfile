@@ -15,6 +15,31 @@ build:
     {{zig}} build {{default_params}} --summary none -Doptimize-kernel={{optimize_kernel}} -Doptimize-apps={{optimize_apps}} rv32-qemu-virt
     {{zig}} build {{default_params}} --summary none -Doptimize-kernel={{optimize_kernel}} -Doptimize-apps={{optimize_apps}}
 
+# Build and run the six smoke test profiles.
+test: \
+    (test-config "rv32-qemu-virt" "rv32-qemu-virt") \
+    (test-config "x86-hosted-linux" "x86-hosted-linux") \
+    (test-config "x86-pc-generic-bios" "x86-pc-generic") \
+    (test-config "x86-pc-generic-uefi" "x86-pc-generic") \
+    (test-config "arm-ashet-vhc" "arm-ashet-vhc") \
+    (test-config "arm-qemu-virt" "arm-qemu-virt")
+
+[private]
+build-testsuite:
+    {{zig}} build {{default_params}} --build-file src/testsuite/build.zig test install
+
+[private]
+test-config target kernel: build-testsuite
+    {{zig}} build {{default_params}}                    \
+        -Doptimize-kernel={{optimize_kernel}}           \
+        -Doptimize-apps={{optimize_apps}} {{kernel}}
+
+    src/testsuite/zig-out/bin/testsuite                 \
+        --config        "tests/configs/{{target}}.ini"  \
+        --artifacts-dir "zig-out/smoke-test/{{target}}" \
+        --boot-timeout  20s                             \
+        tests/scripts/bios.smoke
+
 run-avap-simulation:
     {{zig}} build {{default_params}} --summary none -Doptimize-kernel={{optimize_kernel}} -Doptimize-apps={{optimize_apps}} tools x86-hosted-linux
 

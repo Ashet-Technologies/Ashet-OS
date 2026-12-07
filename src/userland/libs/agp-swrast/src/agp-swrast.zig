@@ -20,7 +20,10 @@ const Font = agp.Font;
 const Framebuffer = agp.Framebuffer;
 const Bitmap = agp.Bitmap;
 
-const rastram_section = if (builtin.mode != .debug)
+// Optimized freestanding builds can place the rasterizer in fast SRAM.
+const rastram_section = if (builtin.target.ofmt == .macho)
+    "__TEXT,__text"
+else if (builtin.target.os.tag == .freestanding and builtin.mode != .debug)
     ".sram.bank0.fastram"
 else
     ".text";

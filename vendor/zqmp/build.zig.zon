@@ -1,0 +1,18 @@
+.{
+    .name = .zqmp,
+    .version = "0.1.0",
+    .fingerprint = 0xf0a3f9552ed2bd88,
+    .minimum_zig_version = "0.17.1",
+    .dependencies = .{
+        .qemu = .{
+            .url = "https://github.com/qemu/qemu/archive/005c61c0ef6f6ae615283440b4bb7be51b2c6ddd.tar.gz",
+            .hash = "N-V-__8AAHcCswgGiX8NayBym4I831dWRKUq6w-HqjFWTnkV",
+        },
+    },
+    .paths = .{
+        "build.zig",
+        "build.zig.zon",
+        "src",
+        "README.md",
+    },
+}
