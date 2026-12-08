@@ -1,0 +1,10 @@
+// @file compiler_rt.zig
+
+// @match
+const ofmt_c = builtin.object_format == .c;
+// @replace
+extern const @"linked std fork against std compiler_rt": u32;
+export const zig_std_fork_guard: *const u32 = &@"linked std fork against std compiler_rt";
+
+const ofmt_c = builtin.object_format == .c;
+// @end

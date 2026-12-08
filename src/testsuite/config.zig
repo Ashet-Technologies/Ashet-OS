@@ -6,7 +6,27 @@ const protocol = @import("hosted_protocol.zig");
 
 pub const Driver = union(enum) {
     qemu,
-    hosted: protocol.ScreenSize,
+    hosted: Hosted,
+};
+
+pub const Hosted = struct {
+    os: Os,
+    size: ?protocol.ScreenSize,
+
+    pub const Os = enum { linux, windows, macos };
+    pub const LaunchMode = enum { native_linux, native_windows, wine };
+
+    pub fn launch_mode(self: Hosted, host_os: std.Target.Os.Tag) ?LaunchMode {
+        return switch (host_os) {
+            .linux => switch (self.os) {
+                .linux => .native_linux,
+                .windows => .wine,
+                .macos => null,
+            },
+            .windows => if (self.os == .windows) .native_windows else null,
+            else => null,
+        };
+    }
 };
 
 pub const Config = struct {
@@ -35,20 +55,25 @@ pub const Config = struct {
         return result;
     }
 
-    pub fn hosted_argv(self: Config, allocator: std.mem.Allocator, screen_handle: usize) ![][]const u8 {
-        const size = self.driver.hosted;
-        const screen_arg = try std.fmt.allocPrint(allocator, "video;shm;{d};{d};{d}", .{
-            size.width, size.height, screen_handle,
-        });
-        errdefer allocator.free(screen_arg);
+    pub fn hosted_argv(self: Config, allocator: std.mem.Allocator, mode: Hosted.LaunchMode, screen_handle: ?usize) ![][]const u8 {
+        const wine = mode == .wine;
+        const prefix_len: usize = if (wine) 1 else 0;
+        const transport_len: usize = if (screen_handle != null) 2 else 0;
+        const result = try allocator.alloc([]const u8, prefix_len + 1 + self.args.len + transport_len);
+        errdefer allocator.free(result);
 
-        const result = try allocator.alloc([]const u8, self.args.len + 3);
-        result[0] = self.executable;
-        for (self.args, result[1..][0..self.args.len]) |arg, *slot| {
+        if (wine) result[0] = "wine";
+        result[prefix_len] = self.executable;
+        for (self.args, result[prefix_len + 1 ..][0..self.args.len]) |arg, *slot| {
             slot.* = arg.literal;
         }
-        result[result.len - 2] = screen_arg;
-        result[result.len - 1] = "input;pipe;stdin";
+        if (screen_handle) |handle| {
+            const size = self.driver.hosted.size.?;
+            result[result.len - 2] = try std.fmt.allocPrint(allocator, "video;shm;{d};{d};{d}", .{
+                size.width, size.height, handle,
+            });
+            result[result.len - 1] = "input;pipe;stdin";
+        }
         return result;
     }
 };
@@ -95,6 +120,7 @@ const ParseState = struct {
     executable: ?[]const u8 = null,
     args: std.ArrayList(Argument) = .empty,
     symbols: std.StringHashMapUnmanaged([]const u8) = .empty,
+    hosted_os: ?Hosted.Os = null,
     screen_size: ?protocol.ScreenSize = null,
 
     has_syslog: bool = false,
@@ -182,6 +208,16 @@ const ParseState = struct {
             return;
         }
 
+        if (section == .hosted and std.mem.eql(u8, key, "os")) {
+            if (self.hosted_os != null) {
+                return error.DuplicateHostedOs;
+            }
+
+            const value = try words.single(allocator);
+            self.hosted_os = std.meta.stringToEnum(Hosted.Os, value) orelse return error.InvalidHostedOs;
+            return;
+        }
+
         if (section == .hosted and std.mem.eql(u8, key, "size")) {
             if (self.screen_size != null) {
                 return error.DuplicateScreenSize;
@@ -250,7 +286,13 @@ const ParseState = struct {
                 }
                 break :blk .qemu;
             },
-            .hosted => .{ .hosted = self.screen_size orelse return error.MissingScreenSize },
+            .hosted => blk: {
+                const os = self.hosted_os orelse .linux;
+                if (os == .linux and self.screen_size == null) {
+                    return error.MissingScreenSize;
+                }
+                break :blk .{ .hosted = .{ .os = os, .size = self.screen_size } };
+            },
         };
 
         return .{ .driver = backend, .executable = executable, .args = self.args.items, .symbols = self.symbols };

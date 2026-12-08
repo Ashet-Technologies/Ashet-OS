@@ -8,7 +8,8 @@ const patches = [_][]const u8{
     "patches/0004-ashet.zpatch",
     "patches/0005-log.zpatch",
     "patches/0006-Io.zpatch",
-    "patches/0007-std.zpatch",
+    "patches/0007-calling-convention.zpatch",
+    "patches/0008-compiler-rt-guard.zpatch",
 };
 
 pub fn build(b: *std.Build) void {

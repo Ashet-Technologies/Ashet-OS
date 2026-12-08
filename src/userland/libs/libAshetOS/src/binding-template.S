@@ -38,8 +38,8 @@ SYMBOL_NAME:
     // by changing the location (symbol name + 1)
     mov $0xAABBCCDD, %eax
     // Is encoded as [FF E0], and performs an absolute near jump.
-    // Using %eax is fine for SysV-i386 ABI, as it's one of the caller-saved
-    // registers.
+    // Using %eax is fine for Ashet OS x86 ABI (stdcall), as it's
+    // one of the caller-saved registers.
     jmpl *%eax
 
 .align 2 // align word to to 4 so we have sane pointer semantics:

@@ -253,7 +253,7 @@ fn display_from_sdl_window_id(id: u32) ?*SDL_Display {
     return SDL_Display.from_window(window);
 }
 
-fn handle_SDL_events(ptr: ?*anyopaque) callconv(.c) u32 {
+fn handle_SDL_events(ptr: ?*anyopaque) callconv(.ashetos) u32 {
     _ = ptr;
 
     while (true) {

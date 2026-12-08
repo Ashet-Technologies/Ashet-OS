@@ -97,19 +97,18 @@ const stack_pattern_probing_redzone_size = 128;
 /// with the most generic option:
 const min_stack_alignment = 16;
 
-const scheduler_cc: std.builtin.CallingConvention = switch (builtin.cpu.arch) {
-    // TODO: switch kernel CC to stdcall.
-    .x86 => if (builtin.os.tag == .windows)
-        .{ .x86_mingw = .{} }
-    else
-        .{ .x86_sysv = .{} },
-    .thumb => .{ .arm_aapcs = .{} },
-    .riscv32 => .{ .riscv32_ilp32 = .{} },
-    else => @compileError("unsupported platform"),
-};
-
 comptime {
     std.debug.assert(std.mem.isAligned(redzone_size, ashet.memory.page_size));
+
+    const expected_cc: std.lang.CallingConvention = switch (builtin.cpu.arch) {
+        .x86 => .{ .x86_stdcall = .{ .incoming_stack_alignment = 4 } },
+        .thumb => .{ .arm_aapcs = .{ .incoming_stack_alignment = 8 } },
+        .riscv32 => .{ .riscv32_ilp32 = .{ .incoming_stack_alignment = 16 } },
+        else => @compileError("unsupported scheduler architecture"),
+    };
+    const thread_cc = @typeInfo(@typeInfo(ThreadFunction).pointer.child).@"fn".attrs.@"callconv";
+    std.debug.assert(ashet.abi.cc.eql(expected_cc));
+    std.debug.assert(thread_cc.eql(expected_cc));
 }
 
 pub fn dumpStats() void {
@@ -840,7 +839,7 @@ pub fn yield() void {
 pub const exit = ashet_scheduler_threadExit;
 
 /// Exits the current thread and writes it `exit_code`.
-export fn ashet_scheduler_threadExit(code: u32) callconv(scheduler_cc) noreturn {
+export fn ashet_scheduler_threadExit(code: u32) callconv(.ashetos) noreturn {
     const old_thread = current_thread orelse @panic("called scheduler.exit() from outside a thread!");
     std.debug.assert(old_thread.queue == null); // thread must not be in a queue right now
     old_thread.exit_code = code;
@@ -864,8 +863,8 @@ export fn ashet_scheduler_threadExit(code: u32) callconv(scheduler_cc) noreturn 
     @panic("resumed dead thread. implementation bug in the scheduler.");
 }
 
-extern fn ashet_scheduler_switchTasks() callconv(scheduler_cc) void;
-extern fn ashet_scheduler_threadTrampoline() callconv(scheduler_cc) void;
+extern fn ashet_scheduler_switchTasks() callconv(.ashetos) void;
+extern fn ashet_scheduler_threadTrampoline() callconv(.ashetos) void;
 
 comptime {
     const preamble = std.fmt.comptimePrint(
@@ -954,33 +953,23 @@ comptime {
             \\  ret
         ),
 
-        .x86 => std.fmt.comptimePrint(preamble ++
+        .x86 => std.fmt.comptimePrint(
             \\
-            \\{[symbol_prefix]s}ashet_scheduler_threadTrampoline:
-            //  in x86, the SYS-V ABI says that the stack has to be
-            //  aligned to 16 when `call` is invoked, so let's do that:
-            \\  and $0xfffffff0, %esp
-            \\  sub $0x0C, %esp
-            //
-            //  we just restored the thread state from scheduler.createThread,
-            //  so %ebx contains the argument,
+            \\{[trampoline]s}:
+            // Align the stack to 16 bytes before each call. The entry point
+            // pops its argument on return, leaving room for the exit code.
+            \\  and $-16, %esp
+            \\  sub $12, %esp
             \\  push %ebx
-            //
-            //  and %eax contains the function to be called.
             \\  call *%eax
-            //
-            //  remove argument from the stack again:
-            \\  addl    $4, %esp
-            //
-            //  and push the result of the function into the exit code argument.
             \\  push %eax
             //
-            //  then kill the thread by jumping into the exit function.
-            //  There's no need to use call here, as the exit() call won't
-            //  ever return here in the first place.
-            \\  jmp {[symbol_prefix]s}ashet_scheduler_threadExit
+            //  then kill the thread by calling the exit function.
+            \\  call {[thread_exit]s}
+            //  thread exit should never return:
+            \\  ud2
             \\
-            \\{[symbol_prefix]s}ashet_scheduler_switchTasks:
+            \\{[switch_tasks]s}:
             //
             //  save all registers that are callee-saved to the stack
             // \\  pushf
@@ -1016,10 +1005,10 @@ comptime {
             //  and jump into the new thread function
             \\  ret
         , .{
-            .symbol_prefix = if (builtin.os.tag == .windows and builtin.cpu.arch == .x86)
-                "_"
-            else
-                "",
+            .symbol_prefix = if (builtin.os.tag == .windows) "_" else "",
+            .trampoline = x86StdcallSymbol("ashet_scheduler_threadTrampoline", 0),
+            .switch_tasks = x86StdcallSymbol("ashet_scheduler_switchTasks", 0),
+            .thread_exit = x86StdcallSymbol("ashet_scheduler_threadExit", 4),
         }),
 
         .thumb => (
@@ -1083,4 +1072,11 @@ comptime {
     };
 
     asm (preamble ++ main_code);
+}
+
+fn x86StdcallSymbol(comptime name: []const u8, comptime stack_bytes: usize) []const u8 {
+    return if (builtin.os.tag == .windows)
+        std.fmt.comptimePrint("\"_{s}@{d}\"", .{ name, stack_bytes })
+    else
+        name;
 }

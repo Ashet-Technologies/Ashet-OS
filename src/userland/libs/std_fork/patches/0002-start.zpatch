@@ -1,6 +1,21 @@
 // @file std/start.zig
 
 // @match
+const start_sym_name = if (native_arch.isMIPS()) "__start" else "_start";
+
+comptime {
+// @replace
+const start_sym_name = if (native_arch.isMIPS()) "__start" else "_start";
+const std_fork_guard: u32 = 0;
+
+comptime {
+    // Compiler-rt also imports std.start, so only the executable supplies the guard.
+    if(builtin.output_mode == .Exe) {
+        @export(&std_fork_guard, .{ .name = "linked std fork against std compiler_rt" });
+    }
+// @end
+
+// @match
             .psx,
             .psp,
             .vita,

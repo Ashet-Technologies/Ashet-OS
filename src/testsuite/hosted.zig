@@ -1,6 +1,7 @@
-//! Runs the native Linux kernel with a shared screen and an input pipe.
+//! Runs hosted kernels natively or through Wine on Linux.
 
 const std = @import("std");
+const builtin = @import("builtin");
 const abi = @import("ashet-abi");
 const config = @import("config.zig");
 const diagnostics = @import("diagnostics.zig");
@@ -19,13 +20,11 @@ pub const Hosted = struct {
 
     io: Io,
     child: std.process.Child,
-    pidfd: std.posix.fd_t,
+    pidfd: if (builtin.os.tag == .linux) std.posix.fd_t else void,
     input_pipe: ?Io.File,
     console: Io.File,
 
-    size: protocol.ScreenSize,
-    screen_file: Io.File,
-    screen: []align(std.heap.page_size_min) const u8,
+    screen: ?Screen,
 
     error_buffer: [128]u8 = undefined,
     error_detail: ?[]const u8 = null,
@@ -39,78 +38,77 @@ pub const Hosted = struct {
         dir: Io.Dir,
         _: []const u8,
     ) !void {
+        const target = profile.driver.hosted;
+        const mode = target.launch_mode(builtin.os.tag) orelse return error.UnsupportedHostedTarget;
+
         const console = dir.createFile(io, "console.log", .{ .read = true }) catch |err| {
             return diagnostics.path_error("create console log", "console.log", err);
         };
         errdefer console.close(io);
 
-        const size = profile.driver.hosted;
-        const screen_len = protocol.Screen.header_size + size.pixel_count();
-        const screen_fd = try std.posix.memfd_create("ashet-test-screen", linux.MFD.CLOEXEC);
-        const writable_screen: Io.File = .{ .handle = screen_fd, .flags = .{ .nonblocking = false } };
-        defer writable_screen.close(io);
-
-        try writable_screen.setLength(io, screen_len);
-        var header: [protocol.Screen.header_size]u8 = undefined;
-        protocol.Screen.initialize(&header, size);
-        try writable_screen.writePositionalAll(io, &header, 0);
-
-        // flock locks belong to the open file description, so the parent and
-        // child must use independently opened handles to the same memory.
-        var path_buffer: [64]u8 = undefined;
-        const path = try std.fmt.bufPrint(&path_buffer, "/proc/self/fd/{d}", .{screen_fd});
-        const screen_file = Io.Dir.openFileAbsolute(io, path, .{}) catch |err| {
-            return diagnostics.path_error("open shared screen", path, err);
+        // The Windows kernel expects Windows handles. Only the native Linux
+        // kernel uses the runner's inherited file descriptors.
+        const transport: ?NativeTransport = if (builtin.os.tag == .linux and mode == .native_linux)
+            try NativeTransport.open(io, target.size.?)
+        else
+            null;
+        defer if (transport) |t| {
+            t.screen_writer.close(io);
+            t.input_reader.close(io);
         };
-        errdefer screen_file.close(io);
-        const screen = try std.posix.mmap(null, screen_len, .{ .READ = true }, .{ .TYPE = .SHARED }, screen_file.handle, 0);
-        errdefer std.posix.munmap(screen);
+        errdefer if (transport) |t| {
+            t.screen.close(io);
+            t.input_writer.close(io);
+        };
 
-        const read_end, const write_end = try open_input_pipe();
-        defer read_end.close(io);
-        errdefer write_end.close(io);
-
-        const args = try profile.hosted_argv(allocator, @intCast(screen_fd));
+        const screen_handle: ?usize = if (builtin.os.tag == .linux and transport != null)
+            @intCast(transport.?.screen_writer.handle)
+        else
+            null;
+        const args = try profile.hosted_argv(allocator, mode, screen_handle);
         defer allocator.free(args);
-        defer allocator.free(args[args.len - 2]);
+        defer if (transport != null) allocator.free(args[args.len - 2]);
 
+        // An argv[0] without a slash is resolved through PATH by spawn.
         var child = std.process.spawn(io, .{
             .argv = args,
             .environ_map = env,
-            .inherit_files = &.{writable_screen},
-            .stdin = .{ .file = read_end },
+            .inherit_files = if (transport) |t| &.{t.screen_writer} else &.{},
+            .stdin = if (transport) |t| .{ .file = t.input_reader } else .ignore,
             .stdout = .ignore,
             .stderr = .{ .file = console },
         }) catch |err| {
+            if (mode == .wine) {
+                return diagnostics.path_error("launch Wine from PATH", args[0], err);
+            }
             return diagnostics.path_error("launch hosted kernel", profile.executable, err);
         };
         errdefer force_reap(io, &child);
 
-        const pidfd = linux.pidfd_open(child.id.?, 0);
-        switch (linux.errno(pidfd)) {
-            .SUCCESS => {},
-            .NOSYS => return error.HostedProcessMonitoringUnavailable,
-            else => |err| return std.posix.unexpectedErrno(err),
-        }
+        const pidfd = if (builtin.os.tag == .linux) blk: {
+            const fd = linux.pidfd_open(child.id.?, 0);
+            switch (linux.errno(fd)) {
+                .SUCCESS => break :blk @as(std.posix.fd_t, @intCast(fd)),
+                .NOSYS => return error.HostedProcessMonitoringUnavailable,
+                else => |err| return std.posix.unexpectedErrno(err),
+            }
+        } else {};
 
         self.* = .{
             .io = io,
             .child = child,
-            .pidfd = @intCast(pidfd),
-            .input_pipe = write_end,
+            .pidfd = pidfd,
+            .input_pipe = if (transport) |t| t.input_writer else null,
             .console = console,
-            .size = size,
-            .screen_file = screen_file,
-            .screen = screen,
+            .screen = if (transport) |t| t.screen else null,
         };
     }
 
     pub fn deinit(self: *Hosted) void {
         self.close_input();
         force_reap(self.io, &self.child);
-        _ = linux.close(self.pidfd);
-        std.posix.munmap(self.screen);
-        self.screen_file.close(self.io);
+        if (builtin.os.tag == .linux) _ = linux.close(self.pidfd);
+        if (self.screen) |screen| screen.close(self.io);
         self.console.close(self.io);
     }
 
@@ -122,6 +120,10 @@ pub const Hosted = struct {
         const deadline = self.now() +| shutdown_timeout_ms;
         try self.check(deadline);
 
+        if (self.input_pipe == null) {
+            force_reap(self.io, &self.child);
+            return;
+        }
         self.close_input();
         const exited = try self.wait_for_exit(deadline);
         if (!exited) {
@@ -182,17 +184,18 @@ pub const Hosted = struct {
     }
 
     pub fn capture(self: *Hosted, allocator: std.mem.Allocator, deadline: i64) !image.Capture {
-        const pixels = try allocator.alloc(u8, self.size.pixel_count());
+        const screen = self.screen orelse return error.HostedScreenshotUnavailable;
+        const pixels = try allocator.alloc(u8, screen.size.pixel_count());
         errdefer allocator.free(pixels);
 
         while (self.now() < deadline) {
             try self.check(deadline);
-            const ready = try self.copy_frame(pixels);
+            const ready = try screen.copy_frame(self.io, pixels);
             if (ready) {
                 return .{
                     .frame = .{ .ashet = .{
-                        .width = self.size.width,
-                        .height = self.size.height,
+                        .width = screen.size.width,
+                        .height = screen.size.height,
                         .pixels = pixels,
                     } },
                     .storage = pixels,
@@ -204,22 +207,8 @@ pub const Hosted = struct {
         return error.HostedScreenshotTimeout;
     }
 
-    fn copy_frame(self: *Hosted, pixels: []u8) !bool {
-        const locked = try self.screen_file.tryLock(self.io, .shared);
-        if (!locked) {
-            return false;
-        }
-        defer self.screen_file.unlock(self.io);
-
-        const header = self.screen[0..protocol.Screen.header_size];
-        if (!protocol.Screen.published(header)) {
-            return false;
-        }
-        @memcpy(pixels, self.screen[protocol.Screen.header_size..]);
-        return true;
-    }
-
     fn send(self: *Hosted, event: protocol.Input, deadline: i64) !void {
+        if (self.screen == null) return error.HostedInputUnavailable;
         const pipe = self.input_pipe orelse return error.HostedInputClosed;
         const record = event.encode();
 
@@ -255,6 +244,19 @@ pub const Hosted = struct {
     }
 
     fn wait_for_exit(self: *Hosted, deadline: i64) !bool {
+        if (builtin.os.tag == .windows) {
+            const windows = std.os.windows;
+            // NT waits use negative 100 ns units for relative deadlines.
+            const remaining = std.math.clamp(deadline - self.now(), 0, std.math.maxInt(i32));
+            const timeout: windows.LARGE_INTEGER = -remaining * 10_000;
+            return switch (windows.ntdll.NtWaitForSingleObject(self.child.id.?, .FALSE, &timeout)) {
+                .WAIT_0 => true,
+                .TIMEOUT => false,
+                else => |status| windows.unexpectedStatus(status),
+            };
+        }
+        if (builtin.os.tag != .linux) return error.UnsupportedHostedTarget;
+
         var fds = [_]linux.pollfd{.{ .fd = self.pidfd, .events = linux.POLL.IN, .revents = 0 }};
         while (true) {
             const remaining: i32 = @intCast(std.math.clamp(deadline - self.now(), 0, std.math.maxInt(i32)));
@@ -287,6 +289,70 @@ pub const Hosted = struct {
     }
 };
 
+const Screen = struct {
+    size: protocol.ScreenSize,
+    file: Io.File,
+    data: []align(std.heap.page_size_min) const u8,
+
+    fn close(self: Screen, io: Io) void {
+        if (builtin.os.tag == .linux) std.posix.munmap(self.data);
+        self.file.close(io);
+    }
+
+    fn copy_frame(self: Screen, io: Io, pixels: []u8) !bool {
+        const locked = try self.file.tryLock(io, .shared);
+        if (!locked) {
+            return false;
+        }
+        defer self.file.unlock(io);
+
+        const header = self.data[0..protocol.Screen.header_size];
+        if (!protocol.Screen.published(header)) {
+            return false;
+        }
+        @memcpy(pixels, self.data[protocol.Screen.header_size..]);
+        return true;
+    }
+};
+
+const NativeTransport = struct {
+    screen: Screen,
+    screen_writer: Io.File,
+    input_reader: Io.File,
+    input_writer: Io.File,
+
+    fn open(io: Io, size: protocol.ScreenSize) !NativeTransport {
+        const screen_len = protocol.Screen.header_size + size.pixel_count();
+        const screen_fd = try std.posix.memfd_create("ashet-test-screen", linux.MFD.CLOEXEC);
+        const writable_screen: Io.File = .{ .handle = screen_fd, .flags = .{ .nonblocking = false } };
+        errdefer writable_screen.close(io);
+
+        try writable_screen.setLength(io, screen_len);
+        var header: [protocol.Screen.header_size]u8 = undefined;
+        protocol.Screen.initialize(&header, size);
+        try writable_screen.writePositionalAll(io, &header, 0);
+
+        // flock locks belong to the open file description, so the parent and
+        // child must use independently opened handles to the same memory.
+        var path_buffer: [64]u8 = undefined;
+        const path = try std.fmt.bufPrint(&path_buffer, "/proc/self/fd/{d}", .{screen_fd});
+        const screen_file = Io.Dir.openFileAbsolute(io, path, .{}) catch |err| {
+            return diagnostics.path_error("open shared screen", path, err);
+        };
+        errdefer screen_file.close(io);
+        const screen = try std.posix.mmap(null, screen_len, .{ .READ = true }, .{ .TYPE = .SHARED }, screen_file.handle, 0);
+        errdefer std.posix.munmap(screen);
+
+        const read_end, const write_end = try open_input_pipe();
+        return .{
+            .screen = .{ .size = size, .file = screen_file, .data = screen },
+            .screen_writer = writable_screen,
+            .input_reader = read_end,
+            .input_writer = write_end,
+        };
+    }
+};
+
 fn open_input_pipe() !struct { Io.File, Io.File } {
     var handles: [2]std.posix.fd_t = undefined;
     switch (linux.errno(linux.pipe2(&handles, .{ .CLOEXEC = true }))) {
@@ -314,10 +380,16 @@ fn open_input_pipe() !struct { Io.File, Io.File } {
 }
 
 fn force_reap(io: Io, child: *std.process.Child) void {
-    const pid = child.id orelse return;
-
-    // A timed-out process may be stopped or unable to handle normal shutdown.
-    // The PID still belongs to this child until it has been reaped.
-    _ = linux.kill(pid, .KILL);
+    const id = child.id orelse return;
+    switch (builtin.os.tag) {
+        .linux => {
+            // A timed-out process may be stopped or unable to handle SIGTERM.
+            _ = linux.kill(id, .KILL);
+        },
+        .windows => {
+            _ = std.os.windows.ntdll.NtTerminateProcess(id, .SUCCESS);
+        },
+        else => unreachable,
+    }
     _ = child.wait(io) catch {};
 }

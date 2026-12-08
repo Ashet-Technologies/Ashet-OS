@@ -399,7 +399,7 @@ widget ListBox = "92dacfe5-9f1c-484d-aefe-b5fa4eb6636b"
     event selected_item_changed(index: i32)
         docs: The currently selected item is now at `index`. `index` is the index of the selected item or `-1` if no item is selected anymore.
 
-    type GetItemCallback = ?*const fn (ctx: ?*anyopaque, index: usize, item: *Item) callconv(.c) void
+    type GetItemCallback = ?*const fn (ctx: ?*anyopaque, index: usize, item: *Item) callconv(ashet.abi.cc) void
 
     type Item = extern struct {
     |   pub fn new(slice: []const u8) Item {

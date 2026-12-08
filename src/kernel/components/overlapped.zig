@@ -719,7 +719,7 @@ pub fn enqueue_background_task(call: *AsyncCall, handler: *const Background_Work
     work_queues[i].enqueue(call, @constCast(handler));
 }
 
-fn background_worker_loop(context: ?*anyopaque) callconv(.c) u32 {
+fn background_worker_loop(context: ?*anyopaque) callconv(.ashetos) u32 {
     const q: *WorkQueue = @ptrCast(@alignCast(context.?));
 
     logger.info("overlapped background worker ready.", .{});

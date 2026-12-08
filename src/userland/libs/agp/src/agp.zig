@@ -14,6 +14,22 @@ pub const Framebuffer = ashet.Framebuffer;
 pub const Font = ashet.Font;
 const Rectangle = ashet.Rectangle;
 
+pub fn handle_bits(handle: anytype) u32 {
+    return switch (@typeInfo(@TypeOf(handle))) {
+        .pointer => @intCast(@intFromPtr(handle)),
+        .@"enum" => @backingInt(handle),
+        else => @compileError("expected an AGP resource handle"),
+    };
+}
+
+pub fn handle_from_bits(comptime Handle: type, bits: u32) Handle {
+    return switch (@typeInfo(Handle)) {
+        .pointer => @ptrFromInt(bits),
+        .@"enum" => @fromBackingInt(bits),
+        else => @compileError("expected an AGP resource handle"),
+    };
+}
+
 /// A bitmap is a typical row-major organized data structure
 /// that stores pixel data in host memory.
 ///
@@ -333,7 +349,7 @@ pub const Encoder = struct {
     }
 
     fn enc_handle(enc: Encoder, Handle: type, value: Handle) !void {
-        try enc.writer.writeInt(usize, @intFromPtr(value), .little);
+        try enc.writer.writeInt(u32, handle_bits(value), .little);
     }
 
     fn enc_int(enc: Encoder, Int: type, value: Int) !void {
@@ -1012,9 +1028,7 @@ pub fn StreamDecoder(Reader: type) type {
         }
 
         fn fetch_handle(dec: Dec, Handle: type) !Handle {
-            return @ptrFromInt(
-                try dec.reader.takeInt(usize, .little),
-            );
+            return handle_from_bits(Handle, try dec.reader.takeInt(u32, .little));
         }
 
         fn fetch_int(dec: Dec, Int: type) !Int {
@@ -1189,9 +1203,7 @@ pub const BufferDecoder = struct {
     }
 
     fn fetch_handle(dec: *Dec, Handle: type) !Handle {
-        return @ptrFromInt(
-            try dec.fetch_int(usize),
-        );
+        return handle_from_bits(Handle, try dec.fetch_int(u32));
     }
 
     fn fetch_int(dec: *Dec, Int: type) error{EndOfStream}!Int {

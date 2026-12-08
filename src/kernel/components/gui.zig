@@ -55,7 +55,7 @@ pub const Desktop = struct {
     name: [:0]const u8,
 
     window_data_size: usize,
-    handle_event: *const fn (ashet.abi.Desktop, *const ashet.abi.DesktopEvent) callconv(.c) void,
+    handle_event: ashet.abi.DesktopEventHandler,
 
     pub fn create(
         server_process: *ashet.multi_tasking.Process,

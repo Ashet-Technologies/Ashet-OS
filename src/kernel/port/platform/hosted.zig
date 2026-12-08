@@ -51,12 +51,12 @@ pub fn get_cpu_cycle_counter() u64 {
 
     var buf: [8]u8 = undefined;
     // almost everything should support this
-    hosted.io().randomSecure(&buf) catch @panic("unsupported call");
+    hosted.io().randomSecure(&buf) catch |err| std.log.err("failed to query cpu cycle counter: {t}", .{err});
     return @bitCast(buf);
 }
 
 pub fn get_cpu_random_seed() ?u64 {
     var seed: u64 = 0;
-    hosted.io().randomSecure(std.mem.asBytes(&seed)) catch @panic("getrandom failed");
+    hosted.io().randomSecure(std.mem.asBytes(&seed)) catch |err| std.log.err("failed to query cpu random seed: {t}", .{err});
     return seed;
 }

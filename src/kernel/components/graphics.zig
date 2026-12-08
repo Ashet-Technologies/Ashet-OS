@@ -107,7 +107,7 @@ pub fn render_async(call: *ashet.overlapped.AsyncCall, inputs: ashet.abi.draw.Re
 
 /// Asynchronous thread running in the background that will
 /// collect and process render tasks.
-fn handle_render_tasks(_: ?*anyopaque) callconv(.c) noreturn {
+fn handle_render_tasks(_: ?*anyopaque) callconv(.ashetos) noreturn {
     while (true) {
         while (render_queue.dequeue()) |packed_task| {
             const call, const job_ptr = packed_task;
@@ -390,19 +390,7 @@ pub const Font = struct {
     }
 
     pub fn measure_text_size(font: *const Font, text: []const u8) Size {
-        const line_height = font.font_data.line_height();
-
-        var height: u16 = 0;
-        var width: u16 = 0;
-
-        var lines = std.mem.splitScalar(u8, text, '\n');
-        while (lines.next()) |line| {
-            const line_width = font.font_data.measure_width(line);
-            width = @max(line_width, width);
-            height += line_height;
-        }
-
-        return .new(width, height);
+        return font.font_data.measure_text_size(text);
     }
 };
 

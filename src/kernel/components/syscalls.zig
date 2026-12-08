@@ -15,6 +15,8 @@ const copy_slice = ashet.utils.copy_slice;
 comptime {
     // Force exports into existence:
     _ = exports;
+    const syscall_cc = @typeInfo(@TypeOf(exports.ashet_syscalls_resources_get_type)).@"fn".attrs.@"callconv";
+    std.debug.assert(syscall_cc.eql(abi.cc));
 }
 
 pub const exports = ashet_abi_v2_impl.create_exports(syscalls, callbacks);

@@ -2,6 +2,7 @@ const std = @import("std");
 const model = @import("model.zig");
 const syntax = @import("syntax.zig");
 const doc_comment_parser = @import("doc_comment.zig");
+const layout = @import("layout.zig");
 pub const uid_db = @import("uid_db.zig");
 
 const Location = syntax.Location;
@@ -48,8 +49,6 @@ pub fn analyze(allocator: std.mem.Allocator, document: syntax.Document, uid_data
 
     // TODO: Validate if all constant and default values fit their assignment
 
-    // TODO: Compute type sizes, field offsets
-
     try analyzer.fail_if_errors(errors_out);
 
     // TODO: Implement garbage collection for unreferenced things
@@ -57,6 +56,22 @@ pub fn analyze(allocator: std.mem.Allocator, document: syntax.Document, uid_data
     try analyzer.validate_constraints();
 
     try analyzer.fail_if_errors(errors_out);
+
+    var calculator: layout.Calculator = .{
+        .allocator = allocator,
+        .types = analyzer.types.items,
+        .structs = analyzer.structs.items,
+        .unions = analyzer.unions.items,
+        .enums = analyzer.enums.items,
+        .bitstructs = analyzer.bitstructs.items,
+        .async_calls = analyzer.async_calls.items,
+    };
+    const type_placements = calculator.compute() catch |err| {
+        if (err == error.OutOfMemory) return err;
+        try analyzer.emit_error(Location.empty, "cannot compute ABI layout: {t}", .{err});
+        try analyzer.fail_if_errors(errors_out);
+        unreachable;
+    };
 
     return .{
         .root = try analyzer.root.toOwnedSlice(analyzer.allocator),
@@ -71,6 +86,7 @@ pub fn analyze(allocator: std.mem.Allocator, document: syntax.Document, uid_data
         .constants = try analyzer.constants.toOwnedSlice(),
 
         .types = try analyzer.types.toOwnedSlice(),
+        .type_placements = type_placements,
     };
 }
 
@@ -155,9 +171,9 @@ const Analyzer = struct {
                 try key.appendSlice(ana.allocator, part);
             }
             const uid_val = try db.get_or_assign(key.items);
-            return @enumFromInt(uid_val);
+            return @fromBackingInt(@intCast(uid_val));
         }
-        const uid: model.UniqueID = @enumFromInt(ana.uid_base);
+        const uid: model.UniqueID = @fromBackingInt(@intCast(ana.uid_base));
         ana.uid_base += 1;
         return uid;
     }
@@ -268,12 +284,10 @@ const Analyzer = struct {
 
                     typedef.* = switch (sub_scope.link.?) {
                         .namespace => unreachable,
-                        .@"struct" => |index| .{ .@"struct" = index },
-                        .@"union" => |index| .{ .@"union" = index },
+                        .@"struct", .@"union", .typedef => |index| .{ .alias = index },
                         .@"enum" => |index| .{ .@"enum" = index },
                         .bitstruct => |index| .{ .bitstruct = index },
                         .resource => |index| .{ .resource = index },
-                        .typedef => |index| .{ .alias = index },
                         .syscall => blk: {
                             try ana.emit_error(Location.empty, "type reference '{f}' resolves to a syscall, which cannot be used as a type", .{dotJoin(unknown_type.local_qualified_name)});
                             break :blk .{ .well_known = .void };
@@ -304,21 +318,9 @@ const Analyzer = struct {
         // TODO: Ensure all potentially required types exist.
 
         for (ana.types.items) |*type_ref| {
-            if (type_ref.* != .typedef)
+            if (type_ref.* != .unset_magic_type)
                 continue;
-
-            const type_def = type_ref.typedef;
-
-            const aliased_type = ana.types.get(type_def.alias);
-            if (aliased_type.* != .unset_magic_type)
-                continue;
-            const magic_type = aliased_type.unset_magic_type;
-
-            // std.log.err("reify {s} into {s}: {s} ", .{
-            //     type_def.full_qualified_name,
-            //     @tagName(magic_type.kind),
-            //     @tagName(magic_type.size),
-            // });
+            const magic_type = type_ref.unset_magic_type;
 
             var items: std.ArrayList(model.EnumItem) = .empty;
             defer items.deinit(ana.allocator);
@@ -354,7 +356,7 @@ const Analyzer = struct {
                         try items.append(ana.allocator, .{
                             .docs = .empty,
                             .name = try item_name.toOwnedSlice(ana.allocator),
-                            .value = @intCast(@intFromEnum(item.uid)),
+                            .value = @backingInt(item.uid),
                         });
                     }
                 },
@@ -362,12 +364,12 @@ const Analyzer = struct {
 
             const magic_backing = convert_enum(model.StandardType, magic_type.size);
             const enum_id = try ana.enums.append(.{
-                .uid = try ana.get_uid(type_def.full_qualified_name),
+                .uid = try ana.get_uid(magic_type.full_qualified_name),
                 .backing_type = magic_backing,
                 .bit_count = magic_backing.size_in_bits() orelse 0,
 
-                .docs = type_def.docs,
-                .full_qualified_name = type_def.full_qualified_name,
+                .docs = magic_type.docs,
+                .full_qualified_name = magic_type.full_qualified_name,
                 .kind = .closed,
                 .items = try items.toOwnedSlice(ana.allocator),
             });
@@ -948,15 +950,28 @@ const Analyzer = struct {
 
         const doc_comment = try ana.map_doc_comment(node.doc_comment);
 
-        const alias_id = try ana.map_type(typedef.alias);
-
-        const typedef_id = try ana.types.append(.{
+        const typedef_type: model.Type = if (typedef.alias.* == .magic) blk: {
+            const magic = typedef.alias.magic;
+            const kind = std.meta.stringToEnum(model.MagicType.Kind, magic.name) orelse unknown: {
+                try ana.emit_error(magic.location, "Unknown built-in type <<{s}:{s}>>", .{
+                    magic.name, @tagName(magic.sub_type),
+                });
+                break :unknown .resource_enum;
+            };
+            break :blk .{ .unset_magic_type = .{
+                .docs = doc_comment,
+                .full_qualified_name = full_name,
+                .kind = kind,
+                .size = convert_enum(model.MagicType.Size, magic.sub_type),
+            } };
+        } else .{
             .typedef = .{
                 .docs = doc_comment,
                 .full_qualified_name = full_name,
-                .alias = alias_id,
+                .alias = try ana.map_type(typedef.alias),
             },
-        });
+        };
+        const typedef_id = try ana.types.append(typedef_type);
 
         scope.set_link(.{ .typedef = typedef_id });
 
@@ -1231,12 +1246,12 @@ const Analyzer = struct {
             => false,
 
             .@"struct" => |idx| blk: {
-                const item = ana.structs.get(idx);
+                const item = ana.structs.get(ana.types.get(idx).@"struct");
                 break :blk find_field_by_name(item.logic_fields, local_name) != null or
                     find_field_by_name(item.native_fields, local_name) != null;
             },
             .@"union" => |idx| blk: {
-                const item = ana.unions.get(idx);
+                const item = ana.unions.get(ana.types.get(idx).@"union");
                 break :blk find_field_by_name(item.logic_fields, local_name) != null or
                     find_field_by_name(item.native_fields, local_name) != null;
             },
@@ -1358,7 +1373,7 @@ const Analyzer = struct {
 
         for (ana.types.items) |*item| {
             switch (item.*) {
-                .typedef => |*typedef| {
+                inline .typedef, .unset_magic_type => |*typedef| {
                     try ana.resolve_doc_comment_in_scope(&typedef.docs, typedef.full_qualified_name);
                 },
                 else => {},
@@ -1661,7 +1676,7 @@ const Analyzer = struct {
                     defer ana.allocator.free(error_fqn);
                     const error_uid = try ana.get_uid(error_fqn);
                     try errors.append(child.location, .{
-                        .value = @intFromEnum(error_uid),
+                        .value = @backingInt(error_uid),
                         .docs = try ana.map_doc_comment(child.doc_comment),
                         .name = data,
                     });
@@ -1764,12 +1779,14 @@ const Analyzer = struct {
 
         switch (mode) {
             .@"struct" => {
-                const index = try ana.structs.append(output);
-                return .{ .@"struct" = index };
+                const struct_index = try ana.structs.append(output);
+                const type_index = try ana.types.append(.{ .@"struct" = struct_index });
+                return .{ .@"struct" = type_index };
             },
             .@"union" => {
-                const index = try ana.unions.append(output);
-                return .{ .@"union" = index };
+                const union_index = try ana.unions.append(output);
+                const type_index = try ana.types.append(.{ .@"union" = union_index });
+                return .{ .@"union" = type_index };
             },
         }
     }
@@ -1913,7 +1930,7 @@ const Analyzer = struct {
                     break :blk true;
                 },
 
-                .unset_magic_type => |magic| magic.kind == other.unset_magic_type.kind and magic.size == other.unset_magic_type.size,
+                .unset_magic_type => false,
             };
             if (eql)
                 return .from_int(index);
@@ -2052,20 +2069,8 @@ const Analyzer = struct {
             },
 
             .magic => |node| {
-                const kind = std.meta.stringToEnum(model.MagicType.Kind, node.name) orelse b: {
-                    try ana.emit_error(node.location, "Unknown built-in type <<{s}:{s}>>", .{
-                        node.name,
-                        @tagName(node.sub_type),
-                    });
-                    break :b .resource_enum;
-                };
-
-                return .{
-                    .unset_magic_type = .{
-                        .kind = kind,
-                        .size = convert_enum(model.MagicType.Size, node.sub_type),
-                    },
-                };
+                try ana.emit_error(node.location, "Built-in enum types must be defined with a typedef", .{});
+                return .{ .well_known = .void };
             },
         }
     }
@@ -2415,7 +2420,7 @@ fn Collector(comptime I: type) type {
         }
 
         pub fn get(col: *Collect, index: Index) *Item {
-            return &col.items[@intFromEnum(index)];
+            return &col.items[@backingInt(index)];
         }
 
         pub fn append(col: *Collect, item: Item) !Index {
@@ -2521,7 +2526,7 @@ test "validate_constraints failures are surfaced through fail_if_errors" {
     };
 
     _ = try analyzer.structs.append(.{
-        .uid = @enumFromInt(1),
+        .uid = @fromBackingInt(1),
         .docs = .empty,
         .full_qualified_name = &.{"Broken"},
         .logic_fields = logic_fields,

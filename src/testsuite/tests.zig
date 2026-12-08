@@ -118,7 +118,11 @@ test "hosted profile appends the native transport arguments in order" {
     const allocator = arena.allocator();
     var parser: config.Parser = .{ .allocator = allocator, .source = source };
     const profile = try parser.parse();
-    const args = try profile.hosted_argv(allocator, 17);
+    try testing.expectEqual(config.Hosted.Os.linux, profile.driver.hosted.os);
+    try testing.expectEqual(null, profile.driver.hosted.launch_mode(.windows));
+    const mode = profile.driver.hosted.launch_mode(.linux).?;
+    try testing.expectEqual(config.Hosted.LaunchMode.native_linux, mode);
+    const args = try profile.hosted_argv(allocator, mode, 17);
     const expected = [_][]const u8{
         "./hosted kernel",
         "drive;disk image;ro",
@@ -133,10 +137,40 @@ test "hosted profile appends the native transport arguments in order" {
     try testing.expectEqualStrings("kernel.elf", profile.symbols.get("kernel").?);
 }
 
+test "Windows hosted profile uses Wine on Linux and launches directly on Windows" {
+    const source =
+        \\[system]
+        \\driver=hosted
+        \\[hosted]
+        \\os="windows" # target OS
+        \\exe="./hosted kernel.exe"
+        \\arg="drive;disk image;ro"
+    ;
+
+    var arena = std.heap.ArenaAllocator.init(testing.allocator);
+    defer arena.deinit();
+
+    const allocator = arena.allocator();
+    var parser: config.Parser = .{ .allocator = allocator, .source = source };
+    const profile = try parser.parse();
+    try testing.expectEqual(config.Hosted.Os.windows, profile.driver.hosted.os);
+    const linux_mode = profile.driver.hosted.launch_mode(.linux).?;
+    const windows_mode = profile.driver.hosted.launch_mode(.windows).?;
+    try testing.expectEqual(config.Hosted.LaunchMode.wine, linux_mode);
+    try testing.expectEqual(config.Hosted.LaunchMode.native_windows, windows_mode);
+
+    const native_args = [_][]const u8{ "./hosted kernel.exe", "drive;disk image;ro" };
+    const wine_args = [_][]const u8{"wine"} ++ native_args;
+    try testing.expectEqualDeep(&native_args, try profile.hosted_argv(allocator, windows_mode, null));
+    try testing.expectEqualDeep(&wine_args, try profile.hosted_argv(allocator, linux_mode, null));
+}
+
 test "hosted profile checks dimensions and rejects QEMU placeholders" {
     const base = "[system]\ndriver=hosted\n[hosted]\nexe=kernel.elf\n";
     const cases = [_]struct { source: []const u8, err: anyerror }{
         .{ .source = base, .err = error.MissingScreenSize },
+        .{ .source = base ++ "os=freebsd\n", .err = error.InvalidHostedOs },
+        .{ .source = base ++ "os=windows\nos=macos\n", .err = error.DuplicateHostedOs },
         .{ .source = base ++ "size=640x0\n", .err = error.InvalidScreenSize },
         .{ .source = base ++ "size=640x400x1\n", .err = error.InvalidScreenSize },
         .{ .source = base ++ "size=32768x32768\n", .err = error.InvalidScreenSize },
