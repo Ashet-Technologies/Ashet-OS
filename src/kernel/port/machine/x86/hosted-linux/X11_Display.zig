@@ -178,7 +178,7 @@ pub fn init(
     return server;
 }
 
-pub fn process_events_wrapper(server_ptr: ?*anyopaque) callconv(.c) u32 {
+pub fn process_events_wrapper(server_ptr: ?*anyopaque) callconv(.ashetos) u32 {
     const server: *X11_Display = @ptrCast(@alignCast(server_ptr.?));
 
     server.process_events() catch |err| {

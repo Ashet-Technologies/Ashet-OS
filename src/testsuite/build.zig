@@ -38,12 +38,8 @@ pub fn build(b: *std.Build) void {
 
 // Embed the same layouts the guest uses so text translation tracks layout changes.
 fn keymap_module(b: *std.Build) *std.Build.Module {
-    const lines = b.createModule(.{
-        .root_source_file = b.path("../kernel/utils/ConfigFileIterator.zig"),
-    });
     const keymaps = b.createModule(.{
         .root_source_file = b.path("keymaps.zig"),
-        .imports = &.{.{ .name = "keymap-lines", .module = lines }},
     });
 
     keymaps.addAnonymousImport("layout-de", .{ .root_source_file = b.path("../kernel/data/keyboard/layouts/de") });

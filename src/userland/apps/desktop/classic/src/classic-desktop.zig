@@ -427,7 +427,7 @@ const Cursor = struct {
     }
 };
 
-fn handle_desktop_event(desktop: abi.Desktop, event: *const abi.DesktopEvent) callconv(.c) void {
+fn handle_desktop_event(desktop: abi.Desktop, event: *const abi.DesktopEvent) callconv(.ashetos) void {
     // std.log.debug("handle desktop event of type {s}", .{@tagName(event.event_type)});
     switch (event.event_type) {
         .create_window => {

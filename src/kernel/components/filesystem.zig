@@ -496,7 +496,7 @@ const iop_handlers = struct {
     }
 };
 
-fn filesystemCoreLoop(_: ?*anyopaque) callconv(.c) noreturn {
+fn filesystemCoreLoop(_: ?*anyopaque) callconv(.ashetos) noreturn {
     const abi = ashet.abi;
 
     while (true) {

@@ -267,7 +267,7 @@ pub const overlapped = struct {
         var completed: [info.field_names.len]?*ARC = undefined;
         inline for (&completed, info.field_names) |*event, field| {
             const value = @field(events, field);
-            event.* = if (@TypeOf(value) == *ARC)
+            event.* = if (@typeInfo(@TypeOf(value)).pointer.child == ARC)
                 value
             else
                 &value.arc;

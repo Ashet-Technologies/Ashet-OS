@@ -132,7 +132,7 @@ const PageRenderer = struct {
         switch (decl.data) {
             .namespace => {},
             .@"struct" => |index| {
-                const item = html.schema.structs[@intFromEnum(index)];
+                const item = html.schema.get_struct(html.schema.get_type(index).@"struct");
 
                 try html.writer.print("<h2>Fields</h2>\n", .{});
 
@@ -163,7 +163,7 @@ const PageRenderer = struct {
                 try html.end_dl();
             },
             .@"union" => |index| {
-                const item = html.schema.unions[@intFromEnum(index)];
+                const item = html.schema.get_union(html.schema.get_type(index).@"union");
 
                 try html.writer.print("<h2>Alternatives</h2>\n", .{});
 

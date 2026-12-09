@@ -23,7 +23,6 @@
         "runner.zig",
         "qemu.zig",
         "hosted.zig",
-        "hosted_protocol.zig",
         "image.zig",
         "tests.zig",
         "README.md",

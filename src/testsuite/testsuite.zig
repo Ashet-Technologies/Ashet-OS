@@ -123,6 +123,14 @@ fn run(init: std.process.Init, options: Options) !void {
         return error.Reported;
     };
 
+    if (profile.driver == .hosted and profile.driver.hosted.launch_mode(builtin.os.tag) == null) {
+        if (builtin.os.tag == .windows and profile.driver.hosted.os == .linux) {
+            std.debug.print("SKIP {s}: Linux hosted kernels require a Linux host\n", .{options.script});
+            return;
+        }
+        return error.UnsupportedHostedTarget;
+    }
+
     const source = cwd.readFileAlloc(io, options.script, allocator, .unlimited) catch |err| {
         return diagnostics.path_error("read script", options.script, err);
     };
@@ -151,12 +159,7 @@ fn run(init: std.process.Init, options: Options) !void {
 
     switch (profile.driver) {
         .qemu => try run_backend(qemu.Qemu, init, options, profile, statements, dir, scratch),
-        .hosted => {
-            if (builtin.os.tag != .linux) {
-                return error.HostedBackendRequiresLinux;
-            }
-            try run_backend(hosted.Hosted, init, options, profile, statements, dir, scratch);
-        },
+        .hosted => try run_backend(hosted.Hosted, init, options, profile, statements, dir, scratch),
     }
 
     std.debug.print("PASS {s}\n", .{options.script});

@@ -7,7 +7,7 @@ const Point = ashet.abi.Point;
 
 var current_directory_list: std.ArrayListUnmanaged(ashet.fs.FileInfo) = .empty;
 
-fn get_item_callback(ctx: ?*anyopaque, index: usize, item: *ashet.gui.widgets.ListBox.Item) callconv(.c) void {
+fn get_item_callback(ctx: ?*anyopaque, index: usize, item: *ashet.gui.widgets.ListBox.Item) callconv(.ashetos) void {
     _ = ctx;
 
     if (index == 0) {

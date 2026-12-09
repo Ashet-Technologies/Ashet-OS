@@ -1,65 +1,53 @@
-//! Receives Ashet input records from a host pipe.
+//! Receives Ashet input records over TCP.
 
 const std = @import("std");
 const ashet = @import("../../main.zig");
+const TcpStream = @import("../../port/hosted/tcp.zig").Stream;
 
 const Io = std.Io;
 const Driver = ashet.drivers.Driver;
-const Host_Pipe_Input = @This();
+const Input = @This();
 const logger = std.log.scoped(.hosted);
 
 // Kind, down flag, two little-endian 16-bit values, two reserved bytes.
 const Record = [8]u8;
-const RecordKind = enum(u8) {
-    key = 1,
-    motion = 2,
-    button = 3,
-    scroll = 4,
-};
+const RecordKind = enum(u8) { key = 1, motion = 2, button = 3, scroll = 4 };
 
 io: Io,
-pipe: Io.File,
+stream: TcpStream,
 storage: [32]Record = undefined,
 records: Io.Queue(Record) = undefined,
 read_task: Io.Future(anyerror!void) = undefined,
+retired: bool = false,
 
 driver: Driver = .{
-    .name = "Hosted Pipe Input",
+    .name = "Hosted TCP Input",
     .class = .{ .input = .{ .pollFn = poll } },
 },
 
-pub fn init(device: *Host_Pipe_Input, io: Io, pipe: Io.File) !void {
-    const stat = try pipe.stat(io);
-    if (stat.kind != .named_pipe) {
-        return error.ExpectedInputPipe;
-    }
+pub fn init(device: *Input, io: Io, endpoint: Io.net.IpAddress) !void {
+    const stream = try TcpStream.connect(io, endpoint);
+    errdefer stream.close(io);
 
-    device.* = .{ .io = io, .pipe = pipe };
+    device.* = .{ .io = io, .stream = stream };
     device.records = .init(&device.storage);
-    device.read_task = try io.concurrent(read_pipe, .{device});
+    device.read_task = try io.concurrent(read_records, .{device});
 }
 
-fn read_pipe(device: *Host_Pipe_Input) anyerror!void {
+fn read_records(device: *Input) anyerror!void {
     defer device.records.close(device.io);
+    defer device.stream.close(device.io);
 
     // Blocking host I/O stays on an I/O worker. Only the kernel tick injects
     // input into Ashet's event queue.
     var record: Record = undefined;
     var used: usize = 0;
     while (true) {
-        const len = device.pipe.readStreaming(device.io, &.{record[used..]}) catch |err| switch (err) {
-            error.EndOfStream => {
-                if (used != 0) {
-                    return error.TruncatedInputRecord;
-                }
-                return;
-            },
-            error.WouldBlock => {
-                try Io.sleep(device.io, .fromMilliseconds(1), .awake);
-                continue;
-            },
-            else => return err,
-        };
+        const len = try device.stream.read(device.io, record[used..]);
+        if (len == 0) {
+            if (used != 0) return error.TruncatedInputRecord;
+            return;
+        }
         used += len;
         if (used == record.len) {
             try device.records.putOne(device.io, record);
@@ -69,17 +57,24 @@ fn read_pipe(device: *Host_Pipe_Input) anyerror!void {
 }
 
 fn poll(driver: *Driver) void {
-    const device: *Host_Pipe_Input = @alignCast(@fieldParentPtr("driver", driver));
+    const device: *Input = @alignCast(@fieldParentPtr("driver", driver));
+    if (device.retired)
+        return;
 
     // A scroll record can generate two raw events. Leave time for the rest
     // of the tick even if the host queues a burst of input.
     var batch: [8]Record = undefined;
     const count = device.records.getUncancelable(device.io, &batch, 0) catch {
-        device.read_task.await(device.io) catch |err| input_failure("read input pipe", err);
-        std.process.exit(0);
+        device.retired = true;
+        device.read_task.await(device.io) catch |err| {
+            logger.warn("TCP input stopped: {t}", .{err});
+        };
+        return;
     };
     for (batch[0..count]) |*record| {
-        dispatch(record) catch |err| input_failure("dispatch input pipe record", err);
+        dispatch(record) catch |err| {
+            logger.warn("discarded TCP input record: {t}", .{err});
+        };
     }
 }
 
@@ -142,9 +137,4 @@ fn scroll(x: i16, y: i16) !void {
     const button: ashet.abi.MouseButton = if (y < 0) .wheel_up else .wheel_down;
     ashet.input.push_raw_event(.{ .mouse_button = .{ .button = button, .down = true } });
     ashet.input.push_raw_event(.{ .mouse_button = .{ .button = button, .down = false } });
-}
-
-fn input_failure(comptime action: []const u8, err: anyerror) noreturn {
-    logger.err("could not " ++ action ++ ": {t}", .{err});
-    std.process.exit(1);
 }
