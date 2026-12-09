@@ -112,3 +112,61 @@ jobs:
           path: zig-out/smoke-test
           if-no-files-found: ignore
           retention-days: 7
+
+  smoketest-windows:
+    runs-on: windows-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        optimize_kernel: [false, true]
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Setup Zig
+        uses: mlugg/setup-zig@v2
+        with:
+          version: ${{ env.ZIG_VERSION }}
+
+      - name: Compute Zig package cache key
+        id: zig-pkg-cache-key
+        shell: bash
+        run: |
+          python scripts/zig_package_cache_key.py >> "$GITHUB_OUTPUT"
+
+      - name: Cache Zig package cache
+        uses: actions/cache@v4
+        with:
+          path: ${{ env.ZIG_LOCAL_PKG_DIR }}
+          key: zig-pkg-cache-${{ env.ZIG_VERSION }}-${{ steps.zig-pkg-cache-key.outputs.key }}
+          restore-keys: |
+            zig-pkg-cache-${{ env.ZIG_VERSION }}-
+          enableCrossOsArchive: true
+
+      - name: Build x86-hosted-windows
+        env:
+          OPTIMIZE_KERNEL: ${{ matrix.optimize_kernel }}
+        run: |
+          zig build "-Doptimize-kernel=$env:OPTIMIZE_KERNEL" -Dmachine=x86-hosted-windows x86-hosted-windows
+
+      - name: Build and test the script runner
+        working-directory: src/testsuite
+        run: |
+          zig build test install
+
+      - name: Run Windows smoke script
+        run: |
+          & ./src/testsuite/zig-out/bin/testsuite.exe `
+            --config tests/configs/x86-hosted-windows.ini `
+            --artifacts-dir zig-out/smoke-test `
+            --boot-timeout 20s `
+            tests/scripts/bios.smoke
+
+      - name: Upload smoke test artifacts
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: smoke-x86-hosted-windows-optimize-${{ matrix.optimize_kernel }}
+          path: zig-out/smoke-test
+          if-no-files-found: ignore
+          retention-days: 7
