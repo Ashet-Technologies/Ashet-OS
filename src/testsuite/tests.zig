@@ -1,6 +1,6 @@
 const std = @import("std");
 const abi = @import("ashet-abi");
-const protocol = @import("hosted_protocol.zig");
+const hosted = @import("hosted.zig");
 const config = @import("config.zig");
 const dsl = @import("dsl.zig");
 const duration = @import("duration.zig");
@@ -122,12 +122,12 @@ test "hosted profile appends the native transport arguments in order" {
     try testing.expectEqual(null, profile.driver.hosted.launch_mode(.windows));
     const mode = profile.driver.hosted.launch_mode(.linux).?;
     try testing.expectEqual(config.Hosted.LaunchMode.native_linux, mode);
-    const args = try profile.hosted_argv(allocator, mode, 17);
+    const args = try profile.hosted_argv(allocator, mode, .{ .ip4 = .loopback(53001) }, .{ .ip4 = .loopback(53002) });
     const expected = [_][]const u8{
         "./hosted kernel",
         "drive;disk image;ro",
-        "video;shm;640;400;17",
-        "input;pipe;stdin",
+        "input:tcp:127.0.0.1:53001",
+        "video:tcp:640:400:127.0.0.1:53002",
     };
 
     try testing.expectEqual(expected.len, args.len);
@@ -144,6 +144,7 @@ test "Windows hosted profile uses Wine on Linux and launches directly on Windows
         \\[hosted]
         \\os="windows" # target OS
         \\exe="./hosted kernel.exe"
+        \\size=640x400
         \\arg="drive;disk image;ro"
     ;
 
@@ -159,16 +160,17 @@ test "Windows hosted profile uses Wine on Linux and launches directly on Windows
     try testing.expectEqual(config.Hosted.LaunchMode.wine, linux_mode);
     try testing.expectEqual(config.Hosted.LaunchMode.native_windows, windows_mode);
 
-    const native_args = [_][]const u8{ "./hosted kernel.exe", "drive;disk image;ro" };
+    const native_args = [_][]const u8{ "./hosted kernel.exe", "drive;disk image;ro", "input:tcp:127.0.0.1:53001", "video:tcp:640:400:127.0.0.1:53002" };
     const wine_args = [_][]const u8{"wine"} ++ native_args;
-    try testing.expectEqualDeep(&native_args, try profile.hosted_argv(allocator, windows_mode, null));
-    try testing.expectEqualDeep(&wine_args, try profile.hosted_argv(allocator, linux_mode, null));
+    try testing.expectEqualDeep(&native_args, try profile.hosted_argv(allocator, windows_mode, .{ .ip4 = .loopback(53001) }, .{ .ip4 = .loopback(53002) }));
+    try testing.expectEqualDeep(&wine_args, try profile.hosted_argv(allocator, linux_mode, .{ .ip4 = .loopback(53001) }, .{ .ip4 = .loopback(53002) }));
 }
 
 test "hosted profile checks dimensions and rejects QEMU placeholders" {
     const base = "[system]\ndriver=hosted\n[hosted]\nexe=kernel.elf\n";
     const cases = [_]struct { source: []const u8, err: anyerror }{
         .{ .source = base, .err = error.MissingScreenSize },
+        .{ .source = base ++ "os=windows\n", .err = error.MissingScreenSize },
         .{ .source = base ++ "os=freebsd\n", .err = error.InvalidHostedOs },
         .{ .source = base ++ "os=windows\nos=macos\n", .err = error.DuplicateHostedOs },
         .{ .source = base ++ "size=640x0\n", .err = error.InvalidScreenSize },
@@ -191,27 +193,10 @@ test "hosted profile checks dimensions and rejects QEMU placeholders" {
 }
 
 test "hosted input protocol encodes Ashet codes and both signed scroll axes" {
-    const cases = [_]struct { input: protocol.Input, bytes: protocol.Input.Record }{
-        .{
-            .input = .{ .key = .{ .usage = .enter, .down = true } },
-            .bytes = .{ 1, 1, 0x28, 0, 0, 0, 0, 0 },
-        },
-        .{
-            .input = .{ .motion = .{ .x = -127, .y = 32 } },
-            .bytes = .{ 2, 0, 0x81, 0xff, 32, 0, 0, 0 },
-        },
-        .{
-            .input = .{ .button = .{ .button = .left, .down = false } },
-            .bytes = .{ 3, 0, 1, 0, 0, 0, 0, 0 },
-        },
-        .{
-            .input = .{ .scroll = .{ .x = -1, .y = 1 } },
-            .bytes = .{ 4, 0, 0xff, 0xff, 1, 0, 0, 0 },
-        },
-    };
-    for (cases) |case| {
-        try testing.expectEqual(case.bytes, case.input.encode());
-    }
+    try testing.expectEqual([8]u8{ 1, 1, 0x28, 0, 0, 0, 0, 0 }, hosted.input_record(.key, true, @backingInt(abi.KeyUsageCode.enter), 0));
+    try testing.expectEqual([8]u8{ 2, 0, 0x81, 0xff, 32, 0, 0, 0 }, hosted.input_record(.motion, false, -127, 32));
+    try testing.expectEqual([8]u8{ 3, 0, 1, 0, 0, 0, 0, 0 }, hosted.input_record(.button, false, @backingInt(abi.MouseButton.left), 0));
+    try testing.expectEqual([8]u8{ 4, 0, 0xff, 0xff, 1, 0, 0, 0 }, hosted.input_record(.scroll, false, -1, 1));
 }
 
 test "DSL parses nested loops, aliases, strings, and both scroll forms" {
@@ -533,18 +518,26 @@ test "PPM conversion preserves dimensions and whitespace-valued pixels" {
     try testing.expectError(error.InvalidPpm, image.Rgb.from_ppm("P6\n1 1\n255\n\x00"));
 }
 
-test "hosted screen tracks publication and preserves exact palette bytes in ABM" {
-    const size = try protocol.ScreenSize.init(2, 1);
-    var header: [protocol.Screen.header_size]u8 = undefined;
-    protocol.Screen.initialize(&header, size);
-    try testing.expectEqualSlices(u8, &.{ 0xab, 0x1c, 0x39, 0x5b, 1, 0, 2, 0, 1, 0, 0, 0 }, &header);
-    try testing.expect(!protocol.Screen.published(&header));
-    header[10] = 1;
-    try testing.expect(protocol.Screen.published(&header));
+test "hosted frame preserves exact palette bytes in ABM" {
+    const size: config.ScreenSize = .{ .width = 2, .height = 1 };
 
-    const frame: image.Ashet = .{ .width = size.width, .height = size.height, .pixels = &.{ 0xff, 0x20 } };
+    var reader: std.Io.Reader = .fixed(&.{ 2, 0, 1, 0, 0xff, 0x20, 2, 0, 1, 0, 0x0f, 0 });
+    var pixels: [2]u8 = undefined;
+    try testing.expect(try hosted.read_frame(&reader, size, &pixels));
+
+    const frame: image.Ashet = .{ .width = size.width, .height = size.height, .pixels = &pixels };
     var storage: [14]u8 = undefined;
     var out: std.Io.Writer = .fixed(&storage);
     try frame.write_abm(&out);
     try testing.expectEqualSlices(u8, &.{ 0x74, 0x8b, 0x19, 0x48, 2, 0, 1, 0, 0, 0, 0, 0, 0xff, 0x20 }, out.buffered());
+    try testing.expect(try hosted.read_frame(&reader, size, &pixels));
+    try testing.expectEqual([2]u8{ 0x0f, 0 }, pixels);
+    try testing.expect(!try hosted.read_frame(&reader, size, &pixels));
+
+    reader = .fixed(&.{ 2, 0, 1 });
+    try testing.expectError(error.TruncatedHostedFrame, hosted.read_frame(&reader, size, &pixels));
+    reader = .fixed(&.{ 2, 0, 1, 0, 0xff });
+    try testing.expectError(error.TruncatedHostedFrame, hosted.read_frame(&reader, size, &pixels));
+    reader = .fixed(&.{ 1, 0, 1, 0 });
+    try testing.expectError(error.InvalidHostedFrameSize, hosted.read_frame(&reader, size, &pixels));
 }

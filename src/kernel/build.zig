@@ -280,6 +280,10 @@ pub fn build(b: *std.Build) void {
     _ = platform_config;
 
     if (machine_id.is_hosted()) {
+        if (machine_id == .@"x86-hosted-windows") {
+            kernel_mod.linkSystemLibrary("ws2_32", .{ .use_pkg_config = .no });
+        }
+
         // kernel_mod.linkSystemLibrary("sdl2", .{
         //     .use_pkg_config = .force,
         //     .search_strategy = .mode_first,

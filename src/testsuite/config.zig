@@ -2,7 +2,6 @@
 //! invoking a shell, and symbol paths are retained for diagnostic tooling.
 
 const std = @import("std");
-const protocol = @import("hosted_protocol.zig");
 
 pub const Driver = union(enum) {
     qemu,
@@ -11,7 +10,7 @@ pub const Driver = union(enum) {
 
 pub const Hosted = struct {
     os: Os,
-    size: ?protocol.ScreenSize,
+    size: ?ScreenSize,
 
     pub const Os = enum { linux, windows, macos };
     pub const LaunchMode = enum { native_linux, native_windows, wine };
@@ -26,6 +25,15 @@ pub const Hosted = struct {
             .windows => if (self.os == .windows) .native_windows else null,
             else => null,
         };
+    }
+};
+
+pub const ScreenSize = struct {
+    width: u16,
+    height: u16,
+
+    pub fn pixel_count(self: ScreenSize) usize {
+        return @as(usize, self.width) * self.height;
     }
 };
 
@@ -55,11 +63,10 @@ pub const Config = struct {
         return result;
     }
 
-    pub fn hosted_argv(self: Config, allocator: std.mem.Allocator, mode: Hosted.LaunchMode, screen_handle: ?usize) ![][]const u8 {
+    pub fn hosted_argv(self: Config, allocator: std.mem.Allocator, mode: Hosted.LaunchMode, input_endpoint: std.Io.net.IpAddress, video_endpoint: std.Io.net.IpAddress) ![][]const u8 {
         const wine = mode == .wine;
         const prefix_len: usize = if (wine) 1 else 0;
-        const transport_len: usize = if (screen_handle != null) 2 else 0;
-        const result = try allocator.alloc([]const u8, prefix_len + 1 + self.args.len + transport_len);
+        const result = try allocator.alloc([]const u8, prefix_len + 1 + self.args.len + 2);
         errdefer allocator.free(result);
 
         if (wine) result[0] = "wine";
@@ -67,13 +74,13 @@ pub const Config = struct {
         for (self.args, result[prefix_len + 1 ..][0..self.args.len]) |arg, *slot| {
             slot.* = arg.literal;
         }
-        if (screen_handle) |handle| {
-            const size = self.driver.hosted.size.?;
-            result[result.len - 2] = try std.fmt.allocPrint(allocator, "video;shm;{d};{d};{d}", .{
-                size.width, size.height, handle,
-            });
-            result[result.len - 1] = "input;pipe;stdin";
-        }
+        const size = self.driver.hosted.size.?;
+        const input = try std.fmt.allocPrint(allocator, "input:tcp:{f}", .{input_endpoint});
+        errdefer allocator.free(input);
+        result[result.len - 2] = input;
+        result[result.len - 1] = try std.fmt.allocPrint(allocator, "video:tcp:{d}:{d}:{f}", .{
+            size.width, size.height, video_endpoint,
+        });
         return result;
     }
 };
@@ -121,7 +128,7 @@ const ParseState = struct {
     args: std.ArrayList(Argument) = .empty,
     symbols: std.StringHashMapUnmanaged([]const u8) = .empty,
     hosted_os: ?Hosted.Os = null,
-    screen_size: ?protocol.ScreenSize = null,
+    screen_size: ?ScreenSize = null,
 
     has_syslog: bool = false,
     has_qmp: bool = false,
@@ -288,7 +295,7 @@ const ParseState = struct {
             },
             .hosted => blk: {
                 const os = self.hosted_os orelse .linux;
-                if (os == .linux and self.screen_size == null) {
+                if (os != .macos and self.screen_size == null) {
                     return error.MissingScreenSize;
                 }
                 break :blk .{ .hosted = .{ .os = os, .size = self.screen_size } };
@@ -299,7 +306,7 @@ const ParseState = struct {
     }
 };
 
-fn parse_screen_size(value: []const u8) !protocol.ScreenSize {
+fn parse_screen_size(value: []const u8) !ScreenSize {
     const split = std.mem.indexOfScalar(u8, value, 'x') orelse return error.InvalidScreenSize;
     const width_text = value[0..split];
     const height_text = value[split + 1 ..];
@@ -312,7 +319,12 @@ fn parse_screen_size(value: []const u8) !protocol.ScreenSize {
     }
     const width = std.fmt.parseInt(u16, width_text, 10) catch return error.InvalidScreenSize;
     const height = std.fmt.parseInt(u16, height_text, 10) catch return error.InvalidScreenSize;
-    return protocol.ScreenSize.init(width, height);
+    const size: ScreenSize = .{ .width = width, .height = height };
+    const max_dimension: u16 = @as(u16, std.math.maxInt(i16)) + 1;
+    if (width == 0 or height == 0 or width > max_dimension or height > max_dimension or size.pixel_count() > 64 * 1024 * 1024) {
+        return error.InvalidScreenSize;
+    }
+    return size;
 }
 
 const Words = struct {

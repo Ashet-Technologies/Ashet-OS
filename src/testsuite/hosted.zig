@@ -7,13 +7,13 @@ const config = @import("config.zig");
 const diagnostics = @import("diagnostics.zig");
 const dsl = @import("dsl.zig");
 const image = @import("image.zig");
-const protocol = @import("hosted_protocol.zig");
 
 const Io = std.Io;
+const net = Io.net;
 const linux = std.os.linux;
 
 const poll_ms = 10;
-const shutdown_timeout_ms = 5_000;
+const InputKind = enum(u8) { key = 1, motion = 2, button = 3, scroll = 4 };
 
 pub const Hosted = struct {
     pub const health_interval_ms = 0;
@@ -21,10 +21,15 @@ pub const Hosted = struct {
     io: Io,
     child: std.process.Child,
     pidfd: if (builtin.os.tag == .linux) std.posix.fd_t else void,
-    input_pipe: ?Io.File,
+    allocator: std.mem.Allocator,
     console: Io.File,
 
-    screen: ?Screen,
+    input_listener: ?net.Server,
+    video_listener: ?net.Server,
+    input: ?net.Stream = null,
+    video: ?net.Stream = null,
+    video_reader: ?Io.Future(void) = null,
+    screen: Screen,
 
     error_buffer: [128]u8 = undefined,
     error_detail: ?[]const u8 = null,
@@ -46,35 +51,27 @@ pub const Hosted = struct {
         };
         errdefer console.close(io);
 
-        // The Windows kernel expects Windows handles. Only the native Linux
-        // kernel uses the runner's inherited file descriptors.
-        const transport: ?NativeTransport = if (builtin.os.tag == .linux and mode == .native_linux)
-            try NativeTransport.open(io, target.size.?)
-        else
-            null;
-        defer if (transport) |t| {
-            t.screen_writer.close(io);
-            t.input_reader.close(io);
-        };
-        errdefer if (transport) |t| {
-            t.screen.close(io);
-            t.input_writer.close(io);
-        };
+        const size = target.size.?;
+        var screen = try Screen.init(allocator, size);
+        errdefer screen.deinit(allocator);
+        const loopback: net.IpAddress = .{ .ip4 = .loopback(0) };
+        var input_listener = try loopback.listen(io, .{ .kernel_backlog = 1 });
+        errdefer input_listener.deinit(io);
+        var video_listener = try loopback.listen(io, .{ .kernel_backlog = 1 });
+        errdefer video_listener.deinit(io);
 
-        const screen_handle: ?usize = if (builtin.os.tag == .linux and transport != null)
-            @intCast(transport.?.screen_writer.handle)
-        else
-            null;
-        const args = try profile.hosted_argv(allocator, mode, screen_handle);
-        defer allocator.free(args);
-        defer if (transport != null) allocator.free(args[args.len - 2]);
+        const args = try profile.hosted_argv(allocator, mode, input_listener.socket.address, video_listener.socket.address);
+        defer {
+            allocator.free(args[args.len - 1]);
+            allocator.free(args[args.len - 2]);
+            allocator.free(args);
+        }
 
         // An argv[0] without a slash is resolved through PATH by spawn.
         var child = std.process.spawn(io, .{
             .argv = args,
             .environ_map = env,
-            .inherit_files = if (transport) |t| &.{t.screen_writer} else &.{},
-            .stdin = if (transport) |t| .{ .file = t.input_reader } else .ignore,
+            .stdin = .ignore,
             .stdout = .ignore,
             .stderr = .{ .file = console },
         }) catch |err| {
@@ -98,38 +95,50 @@ pub const Hosted = struct {
             .io = io,
             .child = child,
             .pidfd = pidfd,
-            .input_pipe = if (transport) |t| t.input_writer else null,
+            .allocator = allocator,
             .console = console,
-            .screen = if (transport) |t| t.screen else null,
+            .input_listener = input_listener,
+            .video_listener = video_listener,
+            .screen = screen,
         };
     }
 
     pub fn deinit(self: *Hosted) void {
-        self.close_input();
         force_reap(self.io, &self.child);
+        if (self.video_reader) |*reader| reader.cancel(self.io);
+        if (self.video) |stream| stream.close(self.io);
+        if (self.input) |stream| stream.close(self.io);
+        if (self.input_listener) |*listener| listener.deinit(self.io);
+        if (self.video_listener) |*listener| listener.deinit(self.io);
         if (builtin.os.tag == .linux) _ = linux.close(self.pidfd);
-        if (self.screen) |screen| screen.close(self.io);
+        self.screen.deinit(self.allocator);
         self.console.close(self.io);
     }
 
     pub fn connect(self: *Hosted, deadline: i64) !void {
-        try self.check(deadline);
+        self.input = try self.accept_device(&self.input_listener, deadline);
+        self.video = try self.accept_device(&self.video_listener, deadline);
+        self.video_reader = try self.io.concurrent(Screen.read_frames, .{ &self.screen, self.io, self.video.? });
+    }
+
+    fn accept_device(self: *Hosted, slot: *?net.Server, deadline: i64) !net.Stream {
+        var listener = slot.*.?;
+        slot.* = null;
+        defer listener.deinit(self.io);
+
+        var stream: ?net.Stream = null;
+        errdefer if (stream) |accepted| accepted.close(self.io);
+        try self.timed(deadline, error.HostedDeviceConnectTimeout, accept, .{ self.io, &listener, &stream });
+        return stream.?;
+    }
+
+    fn accept(io: Io, listener: *net.Server, stream: *?net.Stream) anyerror!void {
+        stream.* = try listener.accept(io);
     }
 
     pub fn finish(self: *Hosted) !void {
-        const deadline = self.now() +| shutdown_timeout_ms;
-        try self.check(deadline);
-
-        if (self.input_pipe == null) {
-            force_reap(self.io, &self.child);
-            return;
-        }
-        self.close_input();
-        const exited = try self.wait_for_exit(deadline);
-        if (!exited) {
-            return error.HostedShutdownTimeout;
-        }
-        try self.reap(false);
+        try self.check(self.now());
+        force_reap(self.io, &self.child);
     }
 
     pub fn check(self: *Hosted, _: i64) !void {
@@ -137,9 +146,11 @@ pub const Hosted = struct {
             return error.HostedKernelExited;
         }
 
-        const exited = try self.wait_for_exit(self.now());
+        const exited = try self.child_exited();
         if (exited) {
-            try self.reap(true);
+            const term = try self.child.wait(self.io);
+            self.error_detail = std.fmt.bufPrint(&self.error_buffer, "{f}", .{term}) catch null;
+            return error.HostedKernelExited;
         }
     }
 
@@ -163,11 +174,11 @@ pub const Hosted = struct {
     pub fn validate_key(_: *Hosted, _: abi.KeyUsageCode) !void {}
 
     pub fn key(self: *Hosted, usage: abi.KeyUsageCode, down: bool, deadline: i64) !void {
-        try self.send(.{ .key = .{ .usage = usage, .down = down } }, deadline);
+        try self.send(input_record(.key, down, @bitCast(@as(u16, @backingInt(usage))), 0), deadline);
     }
 
     pub fn motion(self: *Hosted, delta: dsl.Delta, deadline: i64) !void {
-        try self.send(.{ .motion = .{ .x = @intCast(delta.x), .y = @intCast(delta.y) } }, deadline);
+        try self.send(input_record(.motion, false, @intCast(delta.x), @intCast(delta.y)), deadline);
     }
 
     pub fn button(self: *Hosted, name: dsl.Button, down: bool, deadline: i64) !void {
@@ -176,26 +187,25 @@ pub const Hosted = struct {
             .middle => .middle,
             .right => .right,
         };
-        try self.send(.{ .button = .{ .button = code, .down = down } }, deadline);
+        try self.send(input_record(.button, down, @bitCast(@as(u16, @backingInt(code))), 0), deadline);
     }
 
     pub fn wheel(self: *Hosted, delta: dsl.Delta, deadline: i64) !void {
-        try self.send(.{ .scroll = .{ .x = @intCast(delta.x), .y = @intCast(delta.y) } }, deadline);
+        try self.send(input_record(.scroll, false, @intCast(delta.x), @intCast(delta.y)), deadline);
     }
 
     pub fn capture(self: *Hosted, allocator: std.mem.Allocator, deadline: i64) !image.Capture {
-        const screen = self.screen orelse return error.HostedScreenshotUnavailable;
-        const pixels = try allocator.alloc(u8, screen.size.pixel_count());
+        const pixels = try allocator.alloc(u8, self.screen.size.pixel_count());
         errdefer allocator.free(pixels);
 
         while (self.now() < deadline) {
             try self.check(deadline);
-            const ready = try screen.copy_frame(self.io, pixels);
+            const ready = try self.screen.copy_frame(self.io, pixels);
             if (ready) {
                 return .{
                     .frame = .{ .ashet = .{
-                        .width = screen.size.width,
-                        .height = screen.size.height,
+                        .width = self.screen.size.width,
+                        .height = self.screen.size.height,
                         .pixels = pixels,
                     } },
                     .storage = pixels,
@@ -207,33 +217,46 @@ pub const Hosted = struct {
         return error.HostedScreenshotTimeout;
     }
 
-    fn send(self: *Hosted, event: protocol.Input, deadline: i64) !void {
-        if (self.screen == null) return error.HostedInputUnavailable;
-        const pipe = self.input_pipe orelse return error.HostedInputClosed;
-        const record = event.encode();
+    fn send(self: *Hosted, record: [8]u8, deadline: i64) !void {
+        const input = self.input orelse return error.HostedInputUnavailable;
+        try self.timed(deadline, error.HostedInputTimeout, write_record, .{ self.io, input, record });
+    }
 
-        // Each record fits in one atomic pipe write. A full nonblocking pipe
-        // returns WouldBlock without consuming any bytes.
-        while (self.now() < deadline) {
-            const len = pipe.writeStreaming(self.io, &.{}, &.{&record}, 1) catch |err| switch (err) {
-                error.WouldBlock => {
-                    try self.check(deadline);
-                    try self.pause_until(deadline);
-                    continue;
-                },
-                error.BrokenPipe => {
-                    try self.check(deadline);
-                    return error.HostedInputClosed;
-                },
-                else => return err,
-            };
-            if (len != record.len) {
-                return error.HostedPartialInputWrite;
-            }
-            return;
+    fn write_record(io: Io, stream: net.Stream, record: [8]u8) anyerror!void {
+        var writer = stream.writer(io, &.{});
+        writer.interface.writeAll(&record) catch return writer.err.?;
+    }
+
+    fn timed(
+        self: *Hosted,
+        deadline: i64,
+        timeout_error: anyerror,
+        function: anytype,
+        args: std.meta.ArgsTuple(@TypeOf(function)),
+    ) !void {
+        try self.check(deadline);
+        if (self.now() >= deadline) return timeout_error;
+
+        const Outcome = union(enum) {
+            operation: anyerror!void,
+            monitor: anyerror!void,
+        };
+        var results: [2]Outcome = undefined;
+        var select: Io.Select(Outcome) = .init(self.io, &results);
+        defer select.cancelDiscard();
+        try select.concurrent(.operation, function, args);
+        try select.concurrent(.monitor, monitor, .{ self, deadline, timeout_error });
+        switch (try select.await()) {
+            .operation, .monitor => |result| try result,
         }
+    }
 
-        return error.HostedInputTimeout;
+    fn monitor(self: *Hosted, deadline: i64, timeout_error: anyerror) anyerror!void {
+        while (self.now() < deadline) {
+            try self.check(deadline);
+            try self.pause_until(deadline);
+        }
+        return timeout_error;
     }
 
     fn pause_until(self: *Hosted, deadline: i64) !void {
@@ -243,12 +266,10 @@ pub const Hosted = struct {
         }
     }
 
-    fn wait_for_exit(self: *Hosted, deadline: i64) !bool {
+    fn child_exited(self: *Hosted) !bool {
         if (builtin.os.tag == .windows) {
             const windows = std.os.windows;
-            // NT waits use negative 100 ns units for relative deadlines.
-            const remaining = std.math.clamp(deadline - self.now(), 0, std.math.maxInt(i32));
-            const timeout: windows.LARGE_INTEGER = -remaining * 10_000;
+            const timeout: windows.LARGE_INTEGER = 0;
             return switch (windows.ntdll.NtWaitForSingleObject(self.child.id.?, .FALSE, &timeout)) {
                 .WAIT_0 => true,
                 .TIMEOUT => false,
@@ -258,125 +279,85 @@ pub const Hosted = struct {
         if (builtin.os.tag != .linux) return error.UnsupportedHostedTarget;
 
         var fds = [_]linux.pollfd{.{ .fd = self.pidfd, .events = linux.POLL.IN, .revents = 0 }};
-        while (true) {
-            const remaining: i32 = @intCast(std.math.clamp(deadline - self.now(), 0, std.math.maxInt(i32)));
-            const ready = linux.poll(&fds, fds.len, remaining);
-            switch (linux.errno(ready)) {
-                .SUCCESS => return ready != 0,
-                .INTR => {
-                    if (remaining == 0) {
-                        return false;
-                    }
-                },
-                else => |err| return std.posix.unexpectedErrno(err),
-            }
-        }
-    }
-
-    fn reap(self: *Hosted, unexpected: bool) !void {
-        const term = try self.child.wait(self.io);
-        if (unexpected or !term.success()) {
-            self.error_detail = std.fmt.bufPrint(&self.error_buffer, "{f}", .{term}) catch null;
-            return error.HostedKernelExited;
-        }
-    }
-
-    fn close_input(self: *Hosted) void {
-        if (self.input_pipe) |pipe| {
-            pipe.close(self.io);
-            self.input_pipe = null;
-        }
+        const ready = linux.poll(&fds, fds.len, 0);
+        return switch (linux.errno(ready)) {
+            .SUCCESS => ready != 0,
+            .INTR => false,
+            else => |err| std.posix.unexpectedErrno(err),
+        };
     }
 };
 
 const Screen = struct {
-    size: protocol.ScreenSize,
-    file: Io.File,
-    data: []align(std.heap.page_size_min) const u8,
+    size: config.ScreenSize,
+    storage: []u8,
+    mutex: Io.Mutex = .init,
+    latest: ?usize = null,
+    failure: ?anyerror = null,
 
-    fn close(self: Screen, io: Io) void {
-        if (builtin.os.tag == .linux) std.posix.munmap(self.data);
-        self.file.close(io);
+    fn init(allocator: std.mem.Allocator, size: config.ScreenSize) !Screen {
+        return .{ .size = size, .storage = try allocator.alloc(u8, 2 * size.pixel_count()) };
     }
 
-    fn copy_frame(self: Screen, io: Io, pixels: []u8) !bool {
-        const locked = try self.file.tryLock(io, .shared);
-        if (!locked) {
-            return false;
-        }
-        defer self.file.unlock(io);
+    fn deinit(self: *Screen, allocator: std.mem.Allocator) void {
+        allocator.free(self.storage);
+    }
 
-        const header = self.data[0..protocol.Screen.header_size];
-        if (!protocol.Screen.published(header)) {
-            return false;
-        }
-        @memcpy(pixels, self.data[protocol.Screen.header_size..]);
+    fn frame(self: *Screen, index: usize) []u8 {
+        const len = self.size.pixel_count();
+        return self.storage[index * len ..][0..len];
+    }
+
+    fn read_frames(self: *Screen, io: Io, stream: net.Stream) void {
+        var buffer: [4096]u8 = undefined;
+        var reader = stream.reader(io, &buffer);
+        var next: usize = 0;
+        const failure = while (true) {
+            const received = read_frame(&reader.interface, self.size, self.frame(next)) catch |err|
+                break reader.err orelse err;
+            if (!received) break error.HostedVideoClosed;
+
+            self.mutex.lockUncancelable(io);
+            self.latest = next;
+            self.mutex.unlock(io);
+            next ^= 1;
+        };
+        self.mutex.lockUncancelable(io);
+        self.failure = failure;
+        self.mutex.unlock(io);
+    }
+
+    fn copy_frame(self: *Screen, io: Io, pixels: []u8) !bool {
+        self.mutex.lockUncancelable(io);
+        defer self.mutex.unlock(io);
+        if (self.failure) |err| return err;
+        const index = self.latest orelse return false;
+        @memcpy(pixels, self.frame(index));
         return true;
     }
 };
 
-const NativeTransport = struct {
-    screen: Screen,
-    screen_writer: Io.File,
-    input_reader: Io.File,
-    input_writer: Io.File,
+pub fn input_record(kind: InputKind, down: bool, x: i16, y: i16) [8]u8 {
+    var record: [8]u8 = .{ @backingInt(kind), @intFromBool(down), 0, 0, 0, 0, 0, 0 };
+    std.mem.writeInt(i16, record[2..4], x, .little);
+    std.mem.writeInt(i16, record[4..6], y, .little);
+    return record;
+}
 
-    fn open(io: Io, size: protocol.ScreenSize) !NativeTransport {
-        const screen_len = protocol.Screen.header_size + size.pixel_count();
-        const screen_fd = try std.posix.memfd_create("ashet-test-screen", linux.MFD.CLOEXEC);
-        const writable_screen: Io.File = .{ .handle = screen_fd, .flags = .{ .nonblocking = false } };
-        errdefer writable_screen.close(io);
-
-        try writable_screen.setLength(io, screen_len);
-        var header: [protocol.Screen.header_size]u8 = undefined;
-        protocol.Screen.initialize(&header, size);
-        try writable_screen.writePositionalAll(io, &header, 0);
-
-        // flock locks belong to the open file description, so the parent and
-        // child must use independently opened handles to the same memory.
-        var path_buffer: [64]u8 = undefined;
-        const path = try std.fmt.bufPrint(&path_buffer, "/proc/self/fd/{d}", .{screen_fd});
-        const screen_file = Io.Dir.openFileAbsolute(io, path, .{}) catch |err| {
-            return diagnostics.path_error("open shared screen", path, err);
-        };
-        errdefer screen_file.close(io);
-        const screen = try std.posix.mmap(null, screen_len, .{ .READ = true }, .{ .TYPE = .SHARED }, screen_file.handle, 0);
-        errdefer std.posix.munmap(screen);
-
-        const read_end, const write_end = try open_input_pipe();
-        return .{
-            .screen = .{ .size = size, .file = screen_file, .data = screen },
-            .screen_writer = writable_screen,
-            .input_reader = read_end,
-            .input_writer = write_end,
-        };
+/// False indicates EOF between frames. EOF inside a frame is an error.
+pub fn read_frame(reader: *Io.Reader, size: config.ScreenSize, pixels: []u8) !bool {
+    std.debug.assert(pixels.len == size.pixel_count());
+    var header: [4]u8 = undefined;
+    const len = try reader.readSliceShort(&header);
+    if (len == 0) return false;
+    if (len != header.len) return error.TruncatedHostedFrame;
+    if (std.mem.readInt(u16, header[0..2], .little) != size.width or
+        std.mem.readInt(u16, header[2..4], .little) != size.height)
+    {
+        return error.InvalidHostedFrameSize;
     }
-};
-
-fn open_input_pipe() !struct { Io.File, Io.File } {
-    var handles: [2]std.posix.fd_t = undefined;
-    switch (linux.errno(linux.pipe2(&handles, .{ .CLOEXEC = true }))) {
-        .SUCCESS => {},
-        else => |err| return std.posix.unexpectedErrno(err),
-    }
-    errdefer {
-        _ = linux.close(handles[0]);
-        _ = linux.close(handles[1]);
-    }
-
-    // The guest reads on an I/O worker. Only the runner's end needs to make
-    // writes nonblocking so the script deadline can still expire.
-    const flags: linux.O = .{ .NONBLOCK = true };
-    const flag_bits: u32 = @bitCast(flags);
-    switch (linux.errno(linux.fcntl(handles[1], linux.F.SETFL, flag_bits))) {
-        .SUCCESS => {},
-        else => |err| return std.posix.unexpectedErrno(err),
-    }
-
-    return .{
-        .{ .handle = handles[0], .flags = .{ .nonblocking = false } },
-        .{ .handle = handles[1], .flags = .{ .nonblocking = true } },
-    };
+    if (try reader.readSliceShort(pixels) != pixels.len) return error.TruncatedHostedFrame;
+    return true;
 }
 
 fn force_reap(io: Io, child: *std.process.Child) void {
