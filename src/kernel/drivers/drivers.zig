@@ -218,6 +218,7 @@ pub const DriverClass = enum {
     network,
     filesystem,
     i2c_device,
+    serial_device,
 };
 
 pub const DriverInterface = union(DriverClass) {
@@ -230,6 +231,7 @@ pub const DriverInterface = union(DriverClass) {
     network: NetworkInterface,
     filesystem: FileSystemDriver,
     i2c_device: I2C_Device,
+    serial_device: Serial_Device,
 };
 
 pub fn resolveDriver(comptime class: DriverClass, ptr: *ResolvedDriverInterface(class)) *Driver {
@@ -260,6 +262,7 @@ pub const SoundDevice = struct {
 };
 
 pub const I2C_Device = ashet.io.i2c.Device;
+pub const Serial_Device = ashet.io.serial.Device;
 
 pub const InputDevice = struct {
     pollFn: *const fn (*Driver) void,

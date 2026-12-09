@@ -3341,23 +3341,20 @@ namespace io {
 
         resource SerialPort { }
 
-    //?     syscall open {
-    //?         in    id:     SerialPortID;
-    //?         out   port:   SerialPort;
-
-    //?         /// The given id does not exist.
-    //?         error NotFound;
-
-    //?         /// The resource is already opened.
-    //?         error ResourceBusy;
-    //?     }
+        syscall open {
+            in    id:     SerialPortID;
+            out   port:   SerialPort;
+            error NotFound;
+            error ResourceBusy;
+            error SystemResources;
+        }
 
         ///
         /// Changes the configuration of a serial port and returns the new configuration.
         ///
         /// This function can also be used to query the current configuration by requesting no changes.
         ///
-        async_call configure {
+        async_call Configure {
             in  port: SerialPort;
 
             //? TODO: in baud_rate:       ?u32;
@@ -3407,7 +3404,7 @@ namespace io {
         }
 
         /// Changes the output control lanes of the serial port.
-        async_call control {
+        async_call Control {
             in  port:    SerialPort;
 
             //? /// The new state that should be applied for DTR (Data Terminal Ready).
@@ -3428,7 +3425,7 @@ namespace io {
         }
 
         /// Reads all control lanes of the serial port.
-        async_call query_control {
+        async_call QueryControl {
             in  port:    SerialPort;
 
             /// Data Terminal Ready
@@ -3457,8 +3454,8 @@ namespace io {
             error Unsupported;
         }
 
-        /// Writes data to the serial port.
-        async_call write {
+        /// Writes the entire buffer to the serial port.
+        async_call Write {
             in  port:    SerialPort;
             in  data:    bytestr;
 
@@ -3471,8 +3468,8 @@ namespace io {
             error WordSizeMismatch;
         }
 
-        /// Reads data from a serial port.
-        async_call read {
+        /// Fills the buffer from the serial port, or stops on a reception error.
+        async_call Read {
             in port: SerialPort;
             in data: bytebuf;
 
@@ -3498,7 +3495,7 @@ namespace io {
         ///
         ///        In DMX, this is used to signal the start of a new frame.
         ///
-        async_call break {
+        async_call Break {
             in port:  SerialPort;
 
             in duration: Duration;
@@ -3514,6 +3511,8 @@ namespace io {
             item none = 0;
             item break_detected = 1;
             item parity_error = 2;
+            item framing_error = 3;
+            item overrun_error = 4;
         }
 
         enum StopBits : u8 {

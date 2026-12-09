@@ -47,6 +47,10 @@ const installed_tools: []const ToolDep = &.{
         .artifacts = &.{"sermon"},
     },
     .{
+        .dependency = "remote_rpc",
+        .artifacts = &.{ "ashet-remote-rpc", "remote-rpc-gen" },
+    },
+    .{
         .dependency = "gui_designer",
         .artifacts = &.{ "gui-editor", "gui-compiler" },
     },
@@ -246,6 +250,7 @@ pub fn build(b: *std.Build) void {
             .{ .name = "dungeon.ashex", .exe = get_named_file(os_files, "apps/dungeon.elf") },
             .{ .name = "ntp-client.ashex", .exe = get_named_file(os_files, "apps/ntp-client.elf") },
             .{ .name = "i2c-scan.ashex", .exe = get_named_file(os_files, "apps/i2c-scan.elf") },
+            .{ .name = "remote-rpc.ashex", .exe = get_named_file(os_files, "apps/remote-rpc.elf") },
             .{ .name = "widgets.ashex", .exe = get_named_file(os_files, "apps/widgets.elf") },
             .{ .name = "2048.ashex", .exe = get_named_file(os_files, "apps/2048.elf") },
         };

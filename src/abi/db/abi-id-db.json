@@ -2229,95 +2229,95 @@
       "uid": 557
     },
     {
-      "fqn": "io.serial.configure.InvalidHandle",
+      "fqn": "io.serial.Configure.InvalidHandle",
       "uid": 558
     },
     {
-      "fqn": "io.serial.configure.ImpreciseBaudRate",
+      "fqn": "io.serial.Configure.ImpreciseBaudRate",
       "uid": 559
     },
     {
-      "fqn": "io.serial.configure.UnsupportedDataBits",
+      "fqn": "io.serial.Configure.UnsupportedDataBits",
       "uid": 560
     },
     {
-      "fqn": "io.serial.configure.UnsupportedStopBits",
+      "fqn": "io.serial.Configure.UnsupportedStopBits",
       "uid": 561
     },
     {
-      "fqn": "io.serial.configure.UnsupportedParity",
+      "fqn": "io.serial.Configure.UnsupportedParity",
       "uid": 562
     },
     {
-      "fqn": "io.serial.configure.UnsupportedControlFlow",
+      "fqn": "io.serial.Configure.UnsupportedControlFlow",
       "uid": 563
     },
     {
-      "fqn": "io.serial.configure",
+      "fqn": "io.serial.Configure",
       "uid": 564
     },
     {
-      "fqn": "io.serial.control.InvalidHandle",
+      "fqn": "io.serial.Control.InvalidHandle",
       "uid": 565
     },
     {
-      "fqn": "io.serial.control.Unsupported",
+      "fqn": "io.serial.Control.Unsupported",
       "uid": 566
     },
     {
-      "fqn": "io.serial.control.ControlFlowActive",
+      "fqn": "io.serial.Control.ControlFlowActive",
       "uid": 567
     },
     {
-      "fqn": "io.serial.control",
+      "fqn": "io.serial.Control",
       "uid": 568
     },
     {
-      "fqn": "io.serial.query_control.InvalidHandle",
+      "fqn": "io.serial.QueryControl.InvalidHandle",
       "uid": 569
     },
     {
-      "fqn": "io.serial.query_control.Unsupported",
+      "fqn": "io.serial.QueryControl.Unsupported",
       "uid": 570
     },
     {
-      "fqn": "io.serial.query_control",
+      "fqn": "io.serial.QueryControl",
       "uid": 571
     },
     {
-      "fqn": "io.serial.write.InvalidHandle",
+      "fqn": "io.serial.Write.InvalidHandle",
       "uid": 572
     },
     {
-      "fqn": "io.serial.write.WordSizeMismatch",
+      "fqn": "io.serial.Write.WordSizeMismatch",
       "uid": 573
     },
     {
-      "fqn": "io.serial.write",
+      "fqn": "io.serial.Write",
       "uid": 574
     },
     {
-      "fqn": "io.serial.read.InvalidHandle",
+      "fqn": "io.serial.Read.InvalidHandle",
       "uid": 575
     },
     {
-      "fqn": "io.serial.read.WordSizeMismatch",
+      "fqn": "io.serial.Read.WordSizeMismatch",
       "uid": 576
     },
     {
-      "fqn": "io.serial.read",
+      "fqn": "io.serial.Read",
       "uid": 577
     },
     {
-      "fqn": "io.serial.break.InvalidHandle",
+      "fqn": "io.serial.Break.InvalidHandle",
       "uid": 578
     },
     {
-      "fqn": "io.serial.break.Unsupported",
+      "fqn": "io.serial.Break.Unsupported",
       "uid": 579
     },
     {
-      "fqn": "io.serial.break",
+      "fqn": "io.serial.Break",
       "uid": 580
     },
     {
@@ -2443,6 +2443,22 @@
     {
       "fqn": "Rectangle.everything",
       "uid": 611
+    },
+    {
+      "fqn": "io.serial.open.NotFound",
+      "uid": 612
+    },
+    {
+      "fqn": "io.serial.open.ResourceBusy",
+      "uid": 613
+    },
+    {
+      "fqn": "io.serial.open.SystemResources",
+      "uid": 614
+    },
+    {
+      "fqn": "io.serial.open",
+      "uid": 615
     }
   ]
 }
