@@ -87,7 +87,7 @@ jobs:
       - name: Select pinned QEMU for smoke tests
         if: matrix.platform.qemu
         run: |
-          printf '%s\n' "$ZIG_LOCAL_PKG_DIR/ashet_qemu-11.1.4-b0rKmGV8ACHknvf3HLfZV4J-OEV4-FaM6NFC4UNnlNq3/x86_64-linux" >> "$GITHUB_PATH"
+          printf '%s\n' "$ZIG_LOCAL_PKG_DIR/ashet_qemu-11.1.4-b0rKmGV6ACE9FhdziE8r4ebtuOoDjiGTqAvXjQsEW4kI/x86_64-linux" >> "$GITHUB_PATH"
 
       - name: Run smoke script
         env:

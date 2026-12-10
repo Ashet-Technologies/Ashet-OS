@@ -13,10 +13,10 @@ export ZIG_LOCAL_CACHE_DIR := join(justfile_directory(), ".zig-cache")
 export ZIG_LOCAL_PKG_DIR   := join(justfile_directory(), "zig-pkg")
 
 [windows]
-test_qemu_bin := join(ZIG_LOCAL_PKG_DIR, "ashet_qemu-11.1.4-b0rKmGV8ACHknvf3HLfZV4J-OEV4-FaM6NFC4UNnlNq3", "x86_64-windows")
+test_qemu_bin := join(ZIG_LOCAL_PKG_DIR, "ashet_qemu-11.1.4-b0rKmGV6ACE9FhdziE8r4ebtuOoDjiGTqAvXjQsEW4kI", "x86_64-windows")
 
 [linux]
-test_qemu_bin := join(ZIG_LOCAL_PKG_DIR, "ashet_qemu-11.1.4-b0rKmGV8ACHknvf3HLfZV4J-OEV4-FaM6NFC4UNnlNq3", "x86_64-linux")
+test_qemu_bin := join(ZIG_LOCAL_PKG_DIR, "ashet_qemu-11.1.4-b0rKmGV6ACE9FhdziE8r4ebtuOoDjiGTqAvXjQsEW4kI", "x86_64-linux")
 
 build:
     {{zig}} build {{default_params}} --summary none -Doptimize-kernel={{optimize_kernel}} -Doptimize-apps={{optimize_apps}} rv32-qemu-virt

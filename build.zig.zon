@@ -74,7 +74,7 @@
 
         .ashet_qemu = .{
             .url = "https://github.com/Ashet-Technologies/qemu/releases/download/11.1.4-ashet/ashet-pkg.tar.gz",
-            .hash = "ashet_qemu-11.1.4-b0rKmGV8ACHknvf3HLfZV4J-OEV4-FaM6NFC4UNnlNq3",
+            .hash = "ashet_qemu-11.1.4-b0rKmGV6ACE9FhdziE8r4ebtuOoDjiGTqAvXjQsEW4kI",
         },
     },
 
