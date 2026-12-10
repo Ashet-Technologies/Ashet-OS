@@ -1,8 +1,8 @@
 const std = @import("std");
 const lua = @import("lua");
 const rpc = @import("client");
-const bindings = @import("lua_rpc.zig");
-const value = @import("lua_value.zig");
+const bindings = @import("rpc-lua");
+const value = bindings.value;
 
 const State = *lua.lua_State;
 

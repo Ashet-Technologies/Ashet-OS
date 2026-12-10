@@ -122,7 +122,7 @@ test "hosted profile appends the native transport arguments in order" {
     try testing.expectEqual(null, profile.driver.hosted.launch_mode(.windows));
     const mode = profile.driver.hosted.launch_mode(.linux).?;
     try testing.expectEqual(config.Hosted.LaunchMode.native_linux, mode);
-    const args = try profile.hosted_argv(allocator, mode, .{ .ip4 = .loopback(53001) }, .{ .ip4 = .loopback(53002) });
+    const args = try profile.hosted_argv(allocator, mode, .{ .ip4 = .loopback(53001) }, .{ .ip4 = .loopback(53002) }, null);
     const expected = [_][]const u8{
         "./hosted kernel",
         "drive;disk image;ro",
@@ -135,6 +135,10 @@ test "hosted profile appends the native transport arguments in order" {
         try testing.expectEqualStrings(argument, actual);
     }
     try testing.expectEqualStrings("kernel.elf", profile.symbols.get("kernel").?);
+
+    const rpc_args = try profile.hosted_argv(allocator, mode, .{ .ip4 = .loopback(53001) }, .{ .ip4 = .loopback(53002) }, 53003);
+    try testing.expectEqualDeep(&expected, rpc_args[0..expected.len]);
+    try testing.expectEqualDeep(&[_][]const u8{ "serial;dummy", "serial;tcp;127.0.0.1;53003" }, rpc_args[expected.len..]);
 }
 
 test "Windows hosted profile uses Wine on Linux and launches directly on Windows" {
@@ -162,8 +166,8 @@ test "Windows hosted profile uses Wine on Linux and launches directly on Windows
 
     const native_args = [_][]const u8{ "./hosted kernel.exe", "drive;disk image;ro", "input:tcp:127.0.0.1:53001", "video:tcp:640:400:127.0.0.1:53002" };
     const wine_args = [_][]const u8{"wine"} ++ native_args;
-    try testing.expectEqualDeep(&native_args, try profile.hosted_argv(allocator, windows_mode, .{ .ip4 = .loopback(53001) }, .{ .ip4 = .loopback(53002) }));
-    try testing.expectEqualDeep(&wine_args, try profile.hosted_argv(allocator, linux_mode, .{ .ip4 = .loopback(53001) }, .{ .ip4 = .loopback(53002) }));
+    try testing.expectEqualDeep(&native_args, try profile.hosted_argv(allocator, windows_mode, .{ .ip4 = .loopback(53001) }, .{ .ip4 = .loopback(53002) }, null));
+    try testing.expectEqualDeep(&wine_args, try profile.hosted_argv(allocator, linux_mode, .{ .ip4 = .loopback(53001) }, .{ .ip4 = .loopback(53002) }, null));
 }
 
 test "hosted profile checks dimensions and rejects QEMU placeholders" {
@@ -210,6 +214,10 @@ test "DSL parses nested loops, aliases, strings, and both scroll forms" {
         \\mouse scroll 50 25
         \\type "Hello, \"World\" #1" enter
         \\screenshot "nested/my photo.abm"
+        \\repeat 2 {
+        \\  lua-load "./fixture file.lua"
+        \\  lua-call check "" 42 "hello world"
+        \\}
     ;
 
     var arena = std.heap.ArenaAllocator.init(testing.allocator);
@@ -218,7 +226,7 @@ test "DSL parses nested loops, aliases, strings, and both scroll forms" {
     var parser: dsl.Parser = .{ .allocator = arena.allocator(), .source = source };
     const script = try parser.parse();
 
-    try testing.expectEqual(6, script.len);
+    try testing.expectEqual(7, script.len);
     try testing.expectEqual(duration.Duration.from_milliseconds(5000), script[0].action.delay);
 
     const outer = script[1].action.repeat.body;
@@ -235,6 +243,13 @@ test "DSL parses nested loops, aliases, strings, and both scroll forms" {
     try testing.expectEqualStrings("Hello, \"World\" #1", inputs[0].text);
     try testing.expectEqualStrings("enter", inputs[1].key);
     try testing.expectEqualStrings("nested/my photo.abm", script[5].action.screenshot);
+    const lua_block = script[6].action.repeat.body;
+    try testing.expect(dsl.uses_lua(script));
+    try testing.expect(!dsl.uses_lua(script[0..6]));
+    try testing.expectEqualStrings("./fixture file.lua", lua_block[0].action.lua_load);
+    const call = lua_block[1].action.lua_call;
+    try testing.expectEqualStrings("check", call.name);
+    try testing.expectEqualDeep(&[_][]const u8{ "", "42", "hello world" }, call.args);
 }
 
 test "syntax errors identify the script location" {

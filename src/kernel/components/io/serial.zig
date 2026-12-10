@@ -9,14 +9,16 @@ const AsyncCall = ashet.overlapped.AsyncCall;
 /// transmitting. The hardware callbacks move bytes that are ready on this tick.
 pub const Device = struct {
     id: abi.SerialPortID,
-    read_byte: *const fn (*Driver) Read_Error!?u8,
+    /// Reads available bytes into a nonempty buffer and reports why reception stopped.
+    read_ready: *const fn (*Driver, []u8) Read_Result,
     write_ready: *const fn (*Driver, []const u8) usize,
 
     opened: bool = false,
     reads: Transfers = .{},
     writes: Transfers = .{},
 
-    pub const Read_Error = error{ Break, Parity, Framing, Overrun };
+    /// The number of bytes read and the reception status for that batch.
+    pub const Read_Result = struct { usize, abi.SerialPortError };
 
     fn tick(device: *Device) void {
         const driver = ashet.drivers.resolveDriver(.serial_device, device);
@@ -30,23 +32,15 @@ pub const Device = struct {
         const call = reads.queue.get_head() orelse return;
         const inputs = call.arc.cast(abi.Read).inputs;
 
-        while (reads.offset < inputs.data_len) {
-            const byte = device.read_byte(driver) catch |err| {
-                reads.finish(abi.Read, .{
-                    .read = reads.offset,
-                    .stop_reason = switch (err) {
-                        error.Break => .break_detected,
-                        error.Parity => .parity_error,
-                        error.Framing => .framing_error,
-                        error.Overrun => .overrun_error,
-                    },
-                });
-                return;
-            };
-            inputs.data_ptr[reads.offset] = byte orelse return;
-            reads.offset += 1;
+        var stop_reason: abi.SerialPortError = .none;
+        if (reads.offset < inputs.data_len) {
+            const count, const reason = device.read_ready(driver, inputs.data_ptr[reads.offset..inputs.data_len]);
+            reads.offset += count;
+            stop_reason = reason;
         }
-        reads.finish(abi.Read, .{ .read = inputs.data_len, .stop_reason = .none });
+        if (stop_reason != .none or reads.offset == inputs.data_len) {
+            reads.finish(abi.Read, .{ .read = reads.offset, .stop_reason = stop_reason });
+        }
     }
 
     fn poll_write(device: *Device, driver: *Driver) void {

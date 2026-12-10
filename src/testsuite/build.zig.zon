@@ -10,6 +10,7 @@
         },
         .zqmp = .{ .path = "../../vendor/zqmp" },
         .ashet_abi = .{ .path = "../abi" },
+        .remote_rpc = .{ .path = "../tools/remote-rpc" },
     },
     .paths = .{
         "build.zig",
@@ -21,6 +22,7 @@
         "duration.zig",
         "keymaps.zig",
         "runner.zig",
+        "lua.zig",
         "qemu.zig",
         "hosted.zig",
         "image.zig",

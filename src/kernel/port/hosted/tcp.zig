@@ -30,6 +30,31 @@ const NativeStream = struct {
         var writer = self.socket.writer(io, &.{});
         writer.interface.writeAll(bytes) catch return writer.err.?;
     }
+
+    /// Enables the polling API. Linux selects nonblocking behavior per call.
+    pub fn enable_polling(_: NativeStream) !void {}
+
+    /// Reads available bytes. Null indicates no progress and zero indicates EOF.
+    pub fn try_read(self: NativeStream, bytes: []u8) !?usize {
+        const linux = std.os.linux;
+        const result = linux.recvfrom(self.socket.socket.handle, bytes.ptr, bytes.len, linux.MSG.DONTWAIT, null, null);
+        return switch (linux.errno(result)) {
+            .SUCCESS => result,
+            .AGAIN, .INTR => null,
+            else => error.SocketReadFailed,
+        };
+    }
+
+    /// Writes available bytes without blocking or raising SIGPIPE.
+    pub fn try_write(self: NativeStream, bytes: []const u8) !usize {
+        const linux = std.os.linux;
+        const result = linux.sendto(self.socket.socket.handle, bytes.ptr, bytes.len, linux.MSG.DONTWAIT | linux.MSG.NOSIGNAL, null, 0);
+        return switch (linux.errno(result)) {
+            .SUCCESS => result,
+            .AGAIN, .INTR => 0,
+            else => error.SocketWriteFailed,
+        };
+    }
 };
 
 // Zig's Windows connect uses an AFD socket option that Wine rejects.
@@ -37,6 +62,8 @@ const WindowsStream = struct {
     const ws = std.os.windows.ws2_32;
     const Socket = usize;
     const invalid_socket = std.math.maxInt(Socket);
+    const fionbio: c_ulong = 0x8004667e;
+    const wsa_would_block = 10035;
 
     const WsaData = if (@sizeOf(usize) == 4) extern struct {
         version: u16,
@@ -63,6 +90,7 @@ const WindowsStream = struct {
         extern "ws2_32" fn socket(family: c_int, socket_type: c_int, protocol: c_int) callconv(.winapi) Socket;
         extern "ws2_32" fn closesocket(socket: Socket) callconv(.winapi) c_int;
         extern "ws2_32" fn connect(socket: Socket, address: *const ws.sockaddr, length: c_int) callconv(.winapi) c_int;
+        extern "ws2_32" fn ioctlsocket(socket: Socket, command: c_ulong, value: *c_ulong) callconv(.winapi) c_int;
         extern "ws2_32" fn recv(socket: Socket, data: [*]u8, length: c_int, flags: c_int) callconv(.winapi) c_int;
         extern "ws2_32" fn send(socket: Socket, data: [*]const u8, length: c_int, flags: c_int) callconv(.winapi) c_int;
     };
@@ -123,6 +151,33 @@ const WindowsStream = struct {
             if (len <= 0) return socket_error("send");
             remaining = remaining[@intCast(len)..];
         }
+    }
+
+    /// Switches a serial socket to nonblocking mode after connecting.
+    pub fn enable_polling(self: WindowsStream) !void {
+        var enabled: c_ulong = 1;
+        if (api.ioctlsocket(self.socket, fionbio, &enabled) != 0)
+            return socket_error("ioctlsocket");
+    }
+
+    /// Reads available bytes. Null indicates no progress and zero indicates EOF.
+    pub fn try_read(self: WindowsStream, bytes: []u8) !?usize {
+        const len = api.recv(self.socket, bytes.ptr, @intCast(@min(bytes.len, std.math.maxInt(c_int))), 0);
+        if (len >= 0)
+            return @intCast(len);
+        if (api.WSAGetLastError() == wsa_would_block)
+            return null;
+        return socket_error("recv");
+    }
+
+    /// Writes available bytes and returns zero when the socket would block.
+    pub fn try_write(self: WindowsStream, bytes: []const u8) !usize {
+        const len = api.send(self.socket, bytes.ptr, @intCast(@min(bytes.len, std.math.maxInt(c_int))), 0);
+        if (len > 0)
+            return @intCast(len);
+        if (len < 0 and api.WSAGetLastError() == wsa_would_block)
+            return 0;
+        return socket_error("send");
     }
 
     fn socket_error(comptime operation: []const u8) error{WinsockError} {

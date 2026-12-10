@@ -1,5 +1,6 @@
 const std = @import("std");
 const ashet = @import("../../main.zig");
+const Read_Result = ashet.drivers.Serial_Device.Read_Result;
 
 pub const Parity = enum(u3) {
     none = 0b000,
@@ -35,7 +36,7 @@ pub fn NS16C550(comptime IO: type) type {
                     .name = name,
                     .class = .{ .serial_device = .{
                         .id = id,
-                        .read_byte = dri_read,
+                        .read_ready = dri_read,
                         .write_ready = dri_write,
                     } },
                 },
@@ -43,8 +44,8 @@ pub fn NS16C550(comptime IO: type) type {
             };
         }
 
-        fn dri_read(driver: *ashet.drivers.Driver) ashet.drivers.Serial_Device.Read_Error!?u8 {
-            return driver.resolve(Port, "driver").read_ready();
+        fn dri_read(driver: *ashet.drivers.Driver, bytes: []u8) Read_Result {
+            return driver.resolve(Port, "driver").read_ready(bytes);
         }
 
         fn dri_write(driver: *ashet.drivers.Driver, bytes: []const u8) usize {
@@ -149,22 +150,25 @@ pub fn NS16C550(comptime IO: type) type {
             return port.in(.data_divl);
         }
 
-        /// Reads an available byte or reports the UART reception error.
-        pub fn read_ready(port: *const Port) error{ Break, Parity, Framing, Overrun }!?u8 {
-            const status = port.get_lsr();
-            const byte = if (status.data_ready)
-                port.in(.data_divl)
-            else
-                null;
-            if (status.overrun_error)
-                return error.Overrun;
-            if (status.break_interrupt)
-                return error.Break;
-            if (status.parity_error)
-                return error.Parity;
-            if (status.framing_error)
-                return error.Framing;
-            return byte;
+        /// Drains the receive FIFO and returns both progress and the reception status.
+        pub fn read_ready(port: *const Port, bytes: []u8) Read_Result {
+            for (bytes, 0..) |*byte, count| {
+                const status = port.get_lsr();
+                const available = if (status.data_ready)
+                    port.in(.data_divl)
+                else
+                    null;
+                if (status.overrun_error)
+                    return .{ count, .overrun_error };
+                if (status.break_interrupt)
+                    return .{ count, .break_detected };
+                if (status.parity_error)
+                    return .{ count, .parity_error };
+                if (status.framing_error)
+                    return .{ count, .framing_error };
+                byte.* = available orelse return .{ count, .none };
+            }
+            return .{ bytes.len, .none };
         }
 
         /// Probes for a UART using its scratch register and restores the register.

@@ -18,6 +18,8 @@ pub const serial = struct {
     pub const ns16c550 = @import("serial/NS16C550.zig");
     pub const PL011 = @import("serial/PL011.zig");
     pub const RP2xxx = @import("serial/RP2xxx.zig");
+    pub const Host_TCP_Serial = @import("serial/Host_TCP_Serial.zig");
+    pub const Dummy_Serial = @import("serial/Dummy_Serial.zig");
 };
 
 pub const timer = struct {

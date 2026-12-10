@@ -24,13 +24,16 @@ test: build
         test install
 
     # TODO: ./zig-out/bin/testsuite --config tests/configs/arm-ashet-hc.ini       tests/scripts/bios.smoke
-    # TODO: ./zig-out/bin/testsuite --config tests/configs/arm-ashet-vhc.ini       tests/scripts/bios.smoke
-    # TODO: ./zig-out/bin/testsuite --config tests/configs/rv32-ashet-base.ini     tests/scripts/bios.smoke
+    # TODO: ./zig-out/bin/testsuite --config tests/configs/arm-ashet-vhc.ini      tests/scripts/bios.smoke
+    # TODO: ./zig-out/bin/testsuite --config tests/configs/rv32-ashet-base.ini    tests/scripts/bios.smoke
     ./zig-out/bin/testsuite --config tests/configs/rv32-qemu-virt.ini      tests/scripts/bios.smoke
     ./zig-out/bin/testsuite --config tests/configs/x86-hosted-linux.ini    tests/scripts/bios.smoke
     ./zig-out/bin/testsuite --config tests/configs/x86-hosted-windows.ini  tests/scripts/bios.smoke
     ./zig-out/bin/testsuite --config tests/configs/x86-pc-generic-bios.ini tests/scripts/bios.smoke
     ./zig-out/bin/testsuite --config tests/configs/x86-pc-generic-uefi.ini tests/scripts/bios.smoke
+    
+    ./zig-out/bin/testsuite --config tests/configs/x86-hosted-linux.ini    tests/scripts/rpc.smoke
+    ./zig-out/bin/testsuite --config tests/configs/x86-hosted-windows.ini  tests/scripts/rpc.smoke
 
 [working-directory: 'src/kernel']
 build-kernel:

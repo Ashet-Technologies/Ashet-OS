@@ -26,8 +26,10 @@ pub const Hosted = struct {
 
     input_listener: ?net.Server,
     video_listener: ?net.Server,
+    serial_listener: ?net.Server,
     input: ?net.Stream = null,
     video: ?net.Stream = null,
+    serial: ?net.Stream = null,
     video_reader: ?Io.Future(void) = null,
     screen: Screen,
 
@@ -42,6 +44,7 @@ pub const Hosted = struct {
         profile: config.Config,
         dir: Io.Dir,
         _: []const u8,
+        enable_rpc: bool,
     ) !void {
         const target = profile.driver.hosted;
         const mode = target.launch_mode(builtin.os.tag) orelse return error.UnsupportedHostedTarget;
@@ -59,13 +62,13 @@ pub const Hosted = struct {
         errdefer input_listener.deinit(io);
         var video_listener = try loopback.listen(io, .{ .kernel_backlog = 1 });
         errdefer video_listener.deinit(io);
+        var serial_listener = if (enable_rpc) try loopback.listen(io, .{ .kernel_backlog = 1 }) else null;
+        errdefer if (serial_listener) |*listener| listener.deinit(io);
 
-        const args = try profile.hosted_argv(allocator, mode, input_listener.socket.address, video_listener.socket.address);
-        defer {
-            allocator.free(args[args.len - 1]);
-            allocator.free(args[args.len - 2]);
-            allocator.free(args);
-        }
+        var args_arena = std.heap.ArenaAllocator.init(allocator);
+        defer args_arena.deinit();
+        const serial_port = if (serial_listener) |listener| listener.socket.address.getPort() else null;
+        const args = try profile.hosted_argv(args_arena.allocator(), mode, input_listener.socket.address, video_listener.socket.address, serial_port);
 
         // An argv[0] without a slash is resolved through PATH by spawn.
         var child = std.process.spawn(io, .{
@@ -99,6 +102,7 @@ pub const Hosted = struct {
             .console = console,
             .input_listener = input_listener,
             .video_listener = video_listener,
+            .serial_listener = serial_listener,
             .screen = screen,
         };
     }
@@ -108,8 +112,10 @@ pub const Hosted = struct {
         if (self.video_reader) |*reader| reader.cancel(self.io);
         if (self.video) |stream| stream.close(self.io);
         if (self.input) |stream| stream.close(self.io);
+        if (self.serial) |stream| stream.close(self.io);
         if (self.input_listener) |*listener| listener.deinit(self.io);
         if (self.video_listener) |*listener| listener.deinit(self.io);
+        if (self.serial_listener) |*listener| listener.deinit(self.io);
         if (builtin.os.tag == .linux) _ = linux.close(self.pidfd);
         self.screen.deinit(self.allocator);
         self.console.close(self.io);
@@ -119,6 +125,16 @@ pub const Hosted = struct {
         self.input = try self.accept_device(&self.input_listener, deadline);
         self.video = try self.accept_device(&self.video_listener, deadline);
         self.video_reader = try self.io.concurrent(Screen.read_frames, .{ &self.screen, self.io, self.video.? });
+        if (self.serial_listener != null) {
+            self.serial = try self.accept_device(&self.serial_listener, deadline);
+        }
+    }
+
+    /// Transfers ownership of the connected serial stream to the RPC client.
+    pub fn take_serial(self: *Hosted) ?net.Stream {
+        const stream = self.serial;
+        self.serial = null;
+        return stream;
     }
 
     fn accept_device(self: *Hosted, slot: *?net.Server, deadline: i64) !net.Stream {

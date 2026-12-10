@@ -1,8 +1,13 @@
 const std = @import("std");
 const lua = @import("lua");
 const rpc = @import("client");
-const value = @import("lua_value.zig");
 const enum_value = @import("lua_enum.zig");
+
+/// The Lua C API used by the shared interpreter bindings.
+pub const c = lua;
+
+/// ABI value conversions used by the interpreter bindings.
+pub const value = @import("lua_value.zig");
 
 const State = *lua.lua_State;
 const Status = rpc.wire.Status;

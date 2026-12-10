@@ -1,6 +1,7 @@
 const std = @import("std");
 
 pub fn build(b: *std.Build) void {
+    const target = b.standardTargetOptions(.{});
     const abi_dep = b.dependency("abi", .{});
 
     const abi_mod = abi_dep.module("ashet-abi");
@@ -47,25 +48,36 @@ pub fn build(b: *std.Build) void {
         },
     });
 
-    const lua_dep = b.dependencyLazy("lua", .{ .target = b.graph.host }) catch return;
+    const lua_dep = b.dependencyLazy("lua", .{ .target = target }) catch return;
     const lua_headers = b.addTranslateC(.{
         .root_source_file = b.path("src/lua_api.h"),
-        .target = b.graph.host,
+        .target = target,
         .optimize = .debug,
     });
     lua_headers.addIncludePath(lua_dep.namedLazyPath("headers"));
 
+    const lua_api = lua_headers.createModule();
+    const lua_bindings = b.addModule("remote-rpc-lua", .{
+        .root_source_file = b.path("src/lua_rpc.zig"),
+        .target = target,
+        .imports = &.{
+            .{ .name = "client", .module = client },
+            .{ .name = "lua", .module = lua_api },
+        },
+    });
+    lua_bindings.linkLibrary(lua_dep.artifact("lua"));
+
     const executable = b.addExecutable(.{
         .name = "ashet-remote-rpc",
         .root_module = b.createModule(.{
-            .target = b.graph.host,
+            .target = target,
             .root_source_file = b.path("src/main.zig"),
             .imports = &.{
                 .{ .name = "client", .module = client },
-                .{ .name = "lua", .module = lua_headers.createModule() },
+                .{ .name = "lua", .module = lua_api },
+                .{ .name = "rpc-lua", .module = lua_bindings },
             },
         }),
     });
-    executable.root_module.linkLibrary(lua_dep.artifact("lua"));
     b.installArtifact(executable);
 }

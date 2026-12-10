@@ -86,6 +86,8 @@ pub const Client = struct {
     allocator: std.mem.Allocator,
     connection: Connection,
     progress_timeout_ms: i64 = 30_000,
+    /// Optional absolute deadline on the host's awake clock, in milliseconds.
+    deadline_ms: ?i64 = null,
     next_id: u32 = 1,
     completions: std.ArrayList(Completion) = .empty,
     rx: [8192]u8 = undefined,
@@ -242,15 +244,45 @@ pub const Client = struct {
         if (payload.len > wire.downstream_limit)
             return error.PayloadTooLarge;
         const bytes = header.encode(@intCast(payload.len));
-        try client.connection.write(client.io, &bytes);
-        try client.connection.write(client.io, payload);
+        try client.send_chunk(&bytes);
+        try client.send_chunk(payload);
 
         var checksum = wire.CRC.init();
         checksum.update(&bytes);
         checksum.update(payload);
         var trailer: [4]u8 = undefined;
         std.mem.writeInt(u32, &trailer, checksum.final(), .little);
-        try client.connection.write(client.io, &trailer);
+        try client.send_chunk(&trailer);
+    }
+
+    fn send_chunk(client: *Client, bytes: []const u8) !void {
+        if (bytes.len == 0)
+            return;
+        const deadline = client.deadline_ms orelse return client.connection.write(client.io, bytes);
+        const timeout = try client.remaining_ms(deadline);
+        const Outcome = union(enum) {
+            write: anyerror!void,
+            timer: std.Io.Cancelable!void,
+        };
+        var results: [2]Outcome = undefined;
+        var select: std.Io.Select(Outcome) = .init(client.io, &results);
+        defer select.cancelDiscard();
+        try select.concurrent(.write, Connection.write, .{ client.connection, client.io, bytes });
+        try select.concurrent(.timer, std.Io.sleep, .{ client.io, .fromMilliseconds(timeout), .awake });
+        switch (try select.await()) {
+            .write => |result| try result,
+            .timer => |result| {
+                try result;
+                return error.Timeout;
+            },
+        }
+    }
+
+    fn remaining_ms(client: *Client, deadline: i64) !i64 {
+        const now = std.Io.Clock.awake.now(client.io).toMilliseconds();
+        if (now >= deadline)
+            return error.Timeout;
+        return deadline - now;
     }
 
     fn read_return(client: *Client, id: u32, sink: *std.Io.Writer, expected_len: ?u32) !wire.Status {
@@ -341,6 +373,10 @@ pub const Client = struct {
     }
 
     fn receive_chunk(client: *Client) !void {
+        const timeout = if (client.deadline_ms) |deadline|
+            @min(client.progress_timeout_ms, try client.remaining_ms(deadline))
+        else
+            client.progress_timeout_ms;
         const Outcome = union(enum) {
             read: anyerror!usize,
             timer: std.Io.Cancelable!void,
@@ -350,7 +386,7 @@ pub const Client = struct {
         defer select.cancelDiscard();
         try select.concurrent(.read, Connection.read, .{ client.connection, client.io, &client.rx });
         try select.concurrent(.timer, std.Io.sleep, .{
-            client.io, .fromMilliseconds(client.progress_timeout_ms), .awake,
+            client.io, .fromMilliseconds(timeout), .awake,
         });
         switch (try select.await()) {
             .read => |result| {

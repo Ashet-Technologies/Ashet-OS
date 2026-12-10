@@ -10,6 +10,7 @@ const duration = @import("duration.zig");
 const runner = @import("runner.zig");
 const qemu = @import("qemu.zig");
 const hosted = @import("hosted.zig");
+const rpc = @import("remote-rpc-client");
 
 const timeout_defaults: runner.Timeouts = .{};
 
@@ -177,7 +178,11 @@ fn run_backend(
     const io = init.io;
     const boot_deadline = std.Io.Clock.awake.now(io).toMilliseconds() +| options.timeouts.boot.milliseconds();
     var backend: Backend = undefined;
-    try backend.start(io, init.gpa, init.environ_map, profile, dir, scratch);
+    if (Backend == hosted.Hosted) {
+        try backend.start(io, init.gpa, init.environ_map, profile, dir, scratch, dsl.uses_lua(statements));
+    } else {
+        try backend.start(io, init.gpa, init.environ_map, profile, dir, scratch);
+    }
     defer backend.deinit();
 
     backend.connect(boot_deadline) catch |err| {
@@ -187,15 +192,22 @@ fn run_backend(
         return error.Reported;
     };
 
+    const client: ?rpc.Client = if (Backend == hosted.Hosted) blk: {
+        const socket = backend.take_serial() orelse break :blk null;
+        break :blk .{ .io = io, .allocator = init.gpa, .connection = .{ .socket = socket } };
+    } else null;
     var machine: runner.Runner(Backend) = .{
         .backend = &backend,
         .allocator = init.gpa,
         .timeouts = options.timeouts,
         .output = .{ .io = io, .dir = dir },
+        .script_dir = std.fs.path.dirname(options.script) orelse ".",
+        .lua_vm = .{ .client = client },
     };
+    defer machine.lua_vm.deinit();
     machine.run(statements, boot_deadline) catch |err| {
         if (err != error.Reported) {
-            report(options.script, machine.location, err, backend.error_detail, machine.console_pattern);
+            report(options.script, machine.location, err, machine.lua_vm.error_detail() orelse backend.error_detail, machine.console_pattern);
             if (Backend == hosted.Hosted) {
                 print_log_tail(io, dir, "console.log");
             }
@@ -203,6 +215,7 @@ fn run_backend(
         return error.Reported;
     };
 
+    machine.lua_vm.deinit();
     backend.finish() catch |err| {
         report(options.script, null, err, backend.error_detail, null);
         if (Backend == hosted.Hosted) {
