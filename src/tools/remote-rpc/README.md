@@ -76,7 +76,7 @@ local bits = bitstruct.to_int(ashet.WindowFlags, flags)
 assert(bitstruct.from_int(ashet.WindowFlags, bits).popup)
 ```
 
-`rpc.sizeOf(Type)` and `rpc.alignOf(Type)` report the aggregate's guest ABI
+`rpc.sizeOf(Type)` and `rpc.alignOf(Type)` report the type's guest ABI
 layout in bytes. `bitstruct.from_int(Type, integer)` and
 `bitstruct.to_int(Type, value)` preserve the packed representation,
 including reserved bits.
@@ -135,6 +135,62 @@ rpc.write(p, bytes)
 assert(rpc.read(p, #bytes) == bytes)
 rpc.free(p)
 ```
+
+### Managed guest buffers
+
+`rpc.Buffer(ashet.Point)` allocates one zero-initialized object in guest memory.
+Reading or assigning a named field transfers that field over RPC. Unknown
+fields raise a Lua error. `rpc.Buffer(T, count)` allocates an array of `count`
+elements, including when `count` is `1`. Arrays use 1-based indices. Indexing
+an array of scalars returns a Lua value. Indexing an array of aggregates
+returns a live object view. An enum whose backing value zero is invalid
+requires initialization before it can be read.
+
+Use the existing ABI type tables for aggregates, enumerations, and resource
+handles. Lua scalar descriptors live under `rpc`, including `rpc.bool`,
+`rpc.u8` through `rpc.u64`, `rpc.i8` through `rpc.i64`, `rpc.usize`,
+`rpc.isize`, `rpc.f32`, and `rpc.f64`. Scalar allocations use the array form.
+
+```lua
+local points = rpc.Buffer(ashet.Point, 2)
+rpc.memset(points, {
+    { x = 10, y = 20 },
+    { x = 30, y = 40 },
+})
+
+local first = points[1]
+rpc.memset(first, { x = 50, y = 60 })
+assert(points[1].x == 50 and points[2].x == 30)
+
+local tail = rpc.slice(points, 2, 2)
+tail[1].y = 80
+assert(points[2].y == 80)
+rpc.free(points)
+
+local name = rpc.Buffer(rpc.u8, 3)
+rpc.memset(name, "SYS")
+local filesystem = ashet.fs.find_filesystem(name)
+```
+
+`rpc.slice(array, first, last)` creates a view with inclusive bounds.
+`rpc.memset(buffer, source)` assigns a complete value. For an array, supply
+one value per element in a dense table or a binary string of the same length
+for `rpc.u8`. Lua validates and encodes the assignment before sending any
+writes. If the transport fails during a multi-frame write, earlier writes
+may already have reached the guest. `rpc.read` and `rpc.write` also accept
+buffers and views, with the amount checked against their byte extent.
+
+Object views can be passed as `*T`, and array views as `[]T` or `[*]T`.
+An array can also satisfy `*[N]T` when its type and length match. The bindings
+check the pointee type, shape, and guest address alignment. Byte buffers can
+satisfy `str`, `bytestr`, and `bytebuf` parameters.
+
+Every view keeps its allocation alive. `rpc.free(root)` releases an
+allocation and invalidates its views. Garbage collection also queues unused
+allocations for release. Managed buffers passed to an ARC stay allocated
+until it completes or cancellation is confirmed. Keep the buffer alive if
+guest code retains the address beyond that point or beyond a synchronous
+call. Use unmanaged allocations for APIs that take ownership of memory.
 
 ### ARCs and futures
 

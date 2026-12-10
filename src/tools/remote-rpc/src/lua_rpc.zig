@@ -2,6 +2,7 @@ const std = @import("std");
 const lua = @import("lua");
 const rpc = @import("client");
 const enum_value = @import("lua_enum.zig");
+const buffer = @import("lua_buffer.zig");
 
 /// The Lua C API used by the shared interpreter bindings.
 pub const c = lua;
@@ -31,6 +32,7 @@ const Future = struct {
     id: u32 = undefined,
     result: *const ARC_Result,
     outcome: Outcome = .pending,
+    borrowed: []*buffer.Allocation,
 };
 
 const Pending = struct {
@@ -42,6 +44,7 @@ const Pending = struct {
 pub const Session = struct {
     client: *rpc.Client,
     pending: std.AutoHashMapUnmanaged(u32, Pending) = .empty,
+    allocations: std.DoublyLinkedList = .{},
     transport_error: ?anyerror = null,
     exit_status: ?u8 = null,
 
@@ -61,10 +64,8 @@ pub const Session = struct {
             client.deadline_ms = @min(previous_deadline orelse deadline, deadline);
             const timeout = client.progress_timeout_ms;
             client.progress_timeout_ms = @min(timeout, 250);
-            var ids = session.pending.keyIterator();
-            while (ids.next()) |id| {
-                _ = client.cancel(id.*) catch break;
-            }
+            session.cancel_pending(state);
+            session.release_buffers(state, true);
             client.progress_timeout_ms = timeout;
             client.deadline_ms = previous_deadline;
         }
@@ -73,6 +74,53 @@ pub const Session = struct {
         session.transport_error = error.SessionClosing;
         lua.lua_close(state);
         session.pending.deinit(client.allocator);
+        while (session.allocations.popFirst()) |node| {
+            const owner: *buffer.Allocation = @fieldParentPtr("node", node);
+            client.allocator.destroy(owner);
+        }
+    }
+
+    fn cancel_pending(session: *Session, state: State) void {
+        session.drain_completions(state);
+        const client = session.client;
+        const ids = client.allocator.alloc(u32, session.pending.count()) catch return;
+        defer client.allocator.free(ids);
+        var iter = session.pending.keyIterator();
+        for (ids) |*id| {
+            id.* = iter.next().?.*;
+        }
+        for (ids) |id| {
+            if (!session.pending.contains(id))
+                continue;
+
+            _ = session.cancel_pending_arc(state, id) catch break;
+        }
+    }
+
+    fn release_buffers(session: *Session, state: State, all: bool) void {
+        if (session.transport_error != null)
+            return;
+
+        var next = session.allocations.first;
+        while (next) |node| {
+            next = node.next;
+            const owner: *buffer.Allocation = @fieldParentPtr("node", node);
+            if (owner.pins != 0 or (!all and !owner.collected))
+                continue;
+
+            if (owner.address) |address| {
+                _ = session.client.free(address) catch |err| {
+                    session.transport_error = err;
+                    break;
+                };
+                owner.address = null;
+            }
+            if (owner.collected) {
+                session.allocations.remove(node);
+                session.client.allocator.destroy(owner);
+            }
+        }
+        session.drain_completions(state);
     }
 
     fn register(maybe_state: ?State) callconv(.c) c_int {
@@ -87,6 +135,16 @@ pub const Session = struct {
         _ = lua.luaL_newmetatable(state, future_metatable);
         set_function(state, "__gc", future_gc);
         set_function(state, "__index", future_index);
+        lua.lua_pushboolean(state, 0);
+        lua.lua_setfield(state, -2, "__metatable");
+        lua.lua_pop(state, 1);
+
+        _ = lua.luaL_newmetatable(state, buffer.metatable);
+        set_function(state, "__gc", buffer.collect);
+        session.push_callback(state, Callback("rpc.Buffer", buffer_index).call);
+        lua.lua_setfield(state, -2, "__index");
+        session.push_callback(state, Callback("rpc.Buffer", buffer_new_index).call);
+        lua.lua_setfield(state, -2, "__newindex");
         lua.lua_pushboolean(state, 0);
         lua.lua_setfield(state, -2, "__metatable");
         lua.lua_pop(state, 1);
@@ -119,6 +177,12 @@ pub const Session = struct {
         inline for (rpc.abi.lua_enums) |entry| {
             push_type_table(state, root, entry.path);
             enum_value.register_type(state, entry);
+            value.register_scalar(state, entry.Enum, entry);
+            lua.lua_settop(state, root);
+        }
+        inline for (rpc.abi.lua_resources) |entry| {
+            push_type_table(state, root, entry.path);
+            value.register_scalar(state, entry.Native, entry);
             lua.lua_settop(state, root);
         }
         inline for (rpc.abi.lua_aggregates) |entry| {
@@ -132,6 +196,11 @@ pub const Session = struct {
         lua.lua_setglobal(state, "ashet");
 
         lua.lua_newtable(state);
+        inline for (rpc.abi.lua_scalars) |entry| {
+            lua.lua_newtable(state);
+            value.register_scalar(state, entry.Native, entry);
+            lua.lua_setfield(state, -2, entry.path);
+        }
         inline for (comptime std.meta.tags(Memory).*) |operation| {
             const Binding = Memory_Binding(operation);
             session.push_callback(state, Callback(Binding.path, Binding.invoke).call);
@@ -139,6 +208,12 @@ pub const Session = struct {
         }
         set_function(state, "sizeOf", value.size_of);
         set_function(state, "alignOf", value.align_of);
+        session.push_callback(state, Callback("rpc.Buffer", buffer_create).call);
+        lua.lua_setfield(state, -2, "Buffer");
+        session.push_callback(state, Callback("rpc.slice", buffer_slice).call);
+        lua.lua_setfield(state, -2, "slice");
+        session.push_callback(state, Callback("rpc.memset", buffer_assign).call);
+        lua.lua_setfield(state, -2, "memset");
         lua.lua_setglobal(state, "rpc");
         return 0;
     }
@@ -153,6 +228,12 @@ pub const Session = struct {
             return error.SessionClosing;
         if (session.transport_error) |err|
             return err;
+    }
+
+    fn prepare_connection(session: *Session, state: State) !void {
+        try session.require_connection();
+        session.release_buffers(state, false);
+        try session.require_connection();
     }
 
     fn transport_failed(session: *Session, err: anyerror) anyerror {
@@ -181,9 +262,28 @@ pub const Session = struct {
 
     fn retire(session: *Session, state: State, id: u32, outcome: Outcome) bool {
         const entry = session.pending.fetchRemove(id) orelse return false;
-        entry.value.future.outcome = outcome;
+        const future = entry.value.future;
+        future.outcome = outcome;
+        unpin(future.borrowed);
+        future.borrowed = &.{};
         lua.luaL_unref(state, lua.LUA_REGISTRYINDEX, entry.value.reference);
         return true;
+    }
+
+    fn cancel_pending_arc(session: *Session, state: State, id: u32) !Status {
+        const status = session.client.cancel(id) catch |err| return session.transport_failed(err);
+        session.drain_completions(state);
+        const Cancel_Error = rpc.abi.Call.overlapped_cancel.Error_Code;
+        switch (@backingInt(status)) {
+            @backingInt(Status.success) => {
+                _ = session.retire(state, id, .cancelled);
+            },
+            @backingInt(Cancel_Error.Unscheduled) => {
+                _ = session.retire(state, id, .{ .cancel_error = status });
+            },
+            else => {},
+        }
+        return status;
     }
 };
 
@@ -202,7 +302,20 @@ fn request_exit(state: State, invocation: *const Invocation) !c_int {
 const Invocation = struct {
     session: *Session,
     allocator: std.mem.Allocator,
+    borrowed: *std.ArrayList(*buffer.Allocation),
+
+    fn pin(invocation: Invocation, view: buffer.View) !void {
+        const owner = view.owner orelse return error.BufferReleased;
+        try invocation.borrowed.append(invocation.allocator, owner);
+        owner.pins += 1;
+    }
 };
+
+fn unpin(borrowed: []const *buffer.Allocation) void {
+    for (borrowed) |owner| {
+        owner.pins -= 1;
+    }
+}
 
 fn Callback(
     comptime operation: []const u8,
@@ -239,7 +352,9 @@ fn protected_invoke(state: State, session: *Session, inner: lua.lua_CFunction, b
     // Lua can longjmp from allocation and type errors. The arena owner lives outside that boundary.
     var arena = std.heap.ArenaAllocator.init(session.client.allocator);
     defer arena.deinit();
-    var invocation: Invocation = .{ .session = session, .allocator = arena.allocator() };
+    var borrowed: std.ArrayList(*buffer.Allocation) = .empty;
+    defer unpin(borrowed.items);
+    var invocation: Invocation = .{ .session = session, .allocator = arena.allocator(), .borrowed = &borrowed };
 
     lua.lua_pushcfunction(state, inner);
     lua.lua_insert(state, 1);
@@ -299,8 +414,8 @@ fn Call_Binding(comptime Call: type) type {
                 raise_status(state, Call.lua_path, .unsupported, status_name(Call.Error_Code));
             }
 
-            const request = read_request(Call, invocation.allocator, state);
-            try session.require_connection();
+            const request = read_request(Call, invocation, state);
+            try session.prepare_connection(state);
             const result = session.client.call(Call, request) catch |err| switch (err) {
                 error.RequestTooLarge => return err,
                 else => return session.transport_failed(err),
@@ -332,10 +447,12 @@ fn ARC_Binding(comptime ARC: type) type {
             if (comptime !ARC.lua_supported) {
                 raise_status(state, ARC.lua_path, .unsupported, status_name(ARC.Native.ErrorCode));
             }
-            const request = read_request(ARC, invocation.allocator, state);
-            try session.require_connection();
-            const future: *Future = @ptrCast(@alignCast(lua.lua_newuserdatauv(state, @sizeOf(Future), 0).?));
-            future.* = .{ .session = session, .result = &result_codec };
+            const request = read_request(ARC, invocation, state);
+            try session.prepare_connection(state);
+            const borrowed = invocation.borrowed.items;
+            const size = @sizeOf(Future) + borrowed.len * @sizeOf(*buffer.Allocation);
+            const future: *Future = @ptrCast(@alignCast(lua.lua_newuserdatauv(state, size, 0).?));
+            future.* = .{ .session = session, .result = &result_codec, .borrowed = &.{} };
             lua.luaL_setmetatable(state, future_metatable);
             lua.lua_pushvalue(state, -1);
             const reference = lua.luaL_ref(state, lua.LUA_REGISTRYINDEX);
@@ -359,6 +476,12 @@ fn ARC_Binding(comptime ARC: type) type {
                 },
                 .ok => |id| {
                     future.id = id;
+                    const owners: [*]*buffer.Allocation = @ptrCast(@as([*]Future, @ptrCast(future)) + 1);
+                    future.borrowed = owners[0..borrowed.len];
+                    @memcpy(future.borrowed, borrowed);
+                    for (future.borrowed) |owner| {
+                        owner.pins += 1;
+                    }
                     session.pending.putAssumeCapacityNoClobber(id, .{ .future = future, .reference = reference });
                     session.drain_completions(state);
                     return future;
@@ -389,27 +512,43 @@ fn ARC_Binding(comptime ARC: type) type {
     };
 }
 
-fn read_request(comptime Codec: type, allocator: std.mem.Allocator, state: State) Codec.Request {
+fn read_request(comptime Codec: type, invocation: *const Invocation, state: State) Codec.Request {
     var request: Codec.Request = undefined;
     const types = Codec.argument_types;
     check_arg_count(state, Codec.lua_path, types.len);
-    inline for (comptime std.meta.fieldNames(Codec.Request), types, Codec.lua_nullable, 1..) |name, T, nullable, index| {
+    inline for (comptime std.meta.fieldNames(Codec.Request), types, Codec.lua_nullable, Codec.lua_buffers, 1..) |name, T, nullable, expected, index| {
         const Field = @FieldType(Codec.Request, name);
-        @field(request, name) = if (Field == rpc.wire.Byte_String)
-            value.read_byte_string(state, index) catch |err| raise_argument(state, Codec.lua_path, index, err)
-        else if (comptime rpc.wire.is_inline_slice(Field))
-            value.read_inline_slice(T, allocator, state, index) catch |err| raise_argument(state, Codec.lua_path, index, err)
-        else if (nullable and lua.lua_isnil(state, index))
-            std.mem.zeroes(Field)
-        else
-            value.read_wire(T, state, index) catch |err| raise_argument(state, Codec.lua_path, index, err);
+        @field(request, name) = read_argument(Field, T, expected, nullable, invocation, state, index) catch |err|
+            raise_argument(state, Codec.lua_path, index, err);
     }
     return request;
 }
 
+fn read_argument(comptime Field: type, comptime T: type, comptime expected: anytype, comptime nullable: bool, invocation: *const Invocation, state: State, index: c_int) !Field {
+    if (comptime @TypeOf(expected) != @TypeOf(null)) {
+        if (buffer.at(state, index)) |view| {
+            const reference = try view.reference(expected);
+            try invocation.pin(view.*);
+            if (comptime rpc.wire.is_inline_slice(Field))
+                return .{ .reference = reference };
+            if (Field == rpc.wire.Slice)
+                return reference;
+            return rpc.wire.address(Field, reference.address);
+        }
+    }
+
+    if (Field == rpc.wire.Byte_String)
+        return value.read_byte_string(state, index);
+    if (comptime rpc.wire.is_inline_slice(Field))
+        return value.read_inline_slice(T, invocation.allocator, state, index);
+    if (nullable and lua.lua_isnil(state, index))
+        return std.mem.zeroes(Field);
+    return value.read_wire(T, state, index);
+}
+
 fn get_future(state: State, index: c_int) ?*Future {
     const ptr = lua.luaL_testudata(state, index, future_metatable) orelse return null;
-    if (lua.lua_rawlen(state, index) != @sizeOf(Future))
+    if (lua.lua_rawlen(state, index) < @sizeOf(Future))
         return null;
     return @ptrCast(@alignCast(ptr));
 }
@@ -478,22 +617,12 @@ fn cancel_future(state: State, _: *const Invocation) !c_int {
     session.drain_completions(state);
     if (future.outcome == .pending) {
         try session.require_connection();
-        const status = session.client.cancel(future.id) catch |err|
-            return session.transport_failed(err);
-        session.drain_completions(state);
-
         const Cancel_Error = rpc.abi.Call.overlapped_cancel.Error_Code;
-        if (status == .success) {
-            _ = session.retire(state, future.id, .cancelled);
-        } else if (future.outcome == .pending) {
-            switch (@backingInt(status)) {
-                @backingInt(Cancel_Error.Completed) => {},
-                @backingInt(Cancel_Error.Unscheduled) => {
-                    _ = session.retire(state, future.id, .{ .cancel_error = status });
-                    raise_status(state, future.result.name, status, status_name(Cancel_Error));
-                },
-                else => raise_status(state, future.result.name, status, status_name(Cancel_Error)),
-            }
+        const status = try session.cancel_pending_arc(state, future.id);
+        if (status != .success and status != @as(Status, @fromBackingInt(@intCast(@backingInt(Cancel_Error.Completed)))) and
+            future.outcome != .completed)
+        {
+            raise_status(state, future.result.name, status, status_name(Cancel_Error));
         }
     }
     lua.lua_pushboolean(state, @intFromBool(future.outcome == .cancelled));
@@ -526,6 +655,182 @@ fn select_future(state: State, invocation: *const Invocation) !c_int {
     }
 }
 
+fn buffer_create(state: State, invocation: *const Invocation) !c_int {
+    const operation = "rpc.Buffer";
+    const session = invocation.session;
+    const argc = lua.lua_gettop(state);
+    if (argc != 1 and argc != 2)
+        return error.ExpectedTypeAndOptionalCount;
+
+    const descriptor = value.type_at(state, 1) orelse return error.ExpectedABIType;
+    const is_array = argc == 2;
+    if (!is_array and !descriptor.is_aggregate)
+        return error.ScalarBufferRequiresCount;
+
+    const count = if (is_array) try value.read(u32, state, 2) else 1;
+    const size = std.math.cast(u32, descriptor.codec.size * @as(u64, count)) orelse return error.BufferTooLarge;
+    if (size == 0)
+        return error.ExpectedNonemptyBuffer;
+
+    try session.prepare_connection(state);
+    const root = buffer.push(state, .{ .descriptor = descriptor, .count = count, .is_array = is_array }, null);
+    const owner = try session.client.allocator.create(buffer.Allocation);
+    owner.* = .{};
+    session.allocations.append(&owner.node);
+    root.owner = owner;
+
+    const result = session.client.alloc(size, descriptor.alignment) catch |err| return session.transport_failed(err);
+    const address = switch (result) {
+        .ok => |address| address,
+        .status => |status| {
+            session.drain_completions(state);
+            check_status(state, operation, status);
+            unreachable;
+        },
+    };
+    owner.address = address;
+    try check_range(address, size);
+
+    const zeros: [rpc.wire.downstream_limit - @sizeOf(u32)]u8 = @splat(0);
+    var offset: u32 = 0;
+    while (offset < size) {
+        const len = @min(size - offset, zeros.len);
+        const status = session.client.write(address + offset, zeros[0..len]) catch |err| return session.transport_failed(err);
+        if (status != .success) {
+            session.drain_completions(state);
+            check_status(state, operation, status);
+        }
+        offset += len;
+        session.drain_completions(state);
+    }
+    return 1;
+}
+
+fn buffer_slice(state: State, _: *const Invocation) !c_int {
+    check_arg_count(state, "rpc.slice", 3);
+    const view = (buffer.at(state, 1) orelse return error.ExpectedBuffer).*;
+    const first = try view.position(state, 2);
+    const last = try view.position(state, 3);
+    if (last < first)
+        return error.BufferOutOfBounds;
+
+    _ = try view.address(0, view.byte_count());
+    var slice = view;
+    slice.is_root = false;
+    slice.offset += @intCast((first - 1) * view.descriptor.codec.size);
+    slice.count = last - first + 1;
+    _ = buffer.push(state, slice, 1);
+    return 1;
+}
+
+fn buffer_index(state: State, invocation: *const Invocation) !c_int {
+    const view = (buffer.at(state, 1) orelse return error.ExpectedBuffer).*;
+    const member = try buffer_member(view, state);
+    const address = try view.address(member.offset, member.codec.size);
+    if (view.is_array and view.descriptor.is_aggregate) {
+        var object = view;
+        object.offset += member.offset;
+        object.is_array = false;
+        object.is_root = false;
+        object.count = 1;
+        _ = buffer.push(state, object, 1);
+    } else {
+        try invocation.pin(view);
+        const bytes = try invocation.allocator.alloc(u8, member.codec.size);
+        var writer: std.Io.Writer = .fixed(bytes);
+        try memory_read(invocation.session, state, "rpc.Buffer", address, @intCast(bytes.len), &writer);
+        try member.codec.decode(state, writer.buffered());
+    }
+    return 1;
+}
+
+fn buffer_new_index(state: State, invocation: *const Invocation) !c_int {
+    const view = (buffer.at(state, 1) orelse return error.ExpectedBuffer).*;
+    const member = try buffer_member(view, state);
+    const address = try view.address(member.offset, member.codec.size);
+    try invocation.pin(view);
+    const bytes = try invocation.allocator.alloc(u8, member.codec.size);
+    if (member.packed_word) {
+        var writer: std.Io.Writer = .fixed(bytes);
+        try memory_read(invocation.session, state, "rpc.Buffer", address, @intCast(bytes.len), &writer);
+    }
+    try member.codec.encode(state, 3, bytes);
+    try memory_write(invocation.session, state, "rpc.Buffer", address, bytes);
+    return 0;
+}
+
+fn buffer_member(view: buffer.View, state: State) !value.Member {
+    if (!view.is_array)
+        return view.member(state, 2);
+
+    const position = try view.position(state, 2);
+    return .{
+        .name = "",
+        .offset = @intCast((position - 1) * view.descriptor.codec.size),
+        .codec = view.descriptor.codec,
+    };
+}
+
+fn buffer_assign(state: State, invocation: *const Invocation) !c_int {
+    check_arg_count(state, "rpc.memset", 2);
+    const view = (buffer.at(state, 1) orelse return error.ExpectedBuffer).*;
+    const address = try view.address(0, view.byte_count());
+    try invocation.pin(view);
+    const bytes = try encode_assignment(state, invocation.allocator, view);
+    try memory_write(invocation.session, state, "rpc.memset", address, bytes);
+    return 0;
+}
+
+fn encode_assignment(state: State, allocator: std.mem.Allocator, view: buffer.View) ![]const u8 {
+    if (view.is_array and std.mem.eql(u8, view.descriptor.name, "u8") and lua.lua_type(state, 2) == lua.LUA_TSTRING) {
+        const bytes = try value.read_string(state, 2);
+        if (bytes.len != view.count)
+            return error.InvalidArrayLength;
+        return bytes;
+    }
+
+    const codec = view.descriptor.codec;
+    if (view.is_array) {
+        try value.require_array(state, 2, view.count);
+        const bytes = try allocator.alloc(u8, view.byte_count());
+        for (0..view.count) |index| {
+            _ = lua.lua_rawgeti(state, 2, @intCast(index + 1));
+            try codec.encode(state, -1, bytes[index * codec.size ..][0..codec.size]);
+            lua.lua_pop(state, 1);
+        }
+        return bytes;
+    }
+
+    const bytes = try allocator.alloc(u8, codec.size);
+    try codec.encode(state, 2, bytes);
+    return bytes;
+}
+
+fn memory_read(session: *Session, state: State, operation: []const u8, address: u32, size: u32, writer: *std.Io.Writer) !void {
+    try session.prepare_connection(state);
+    const status = session.client.read(address, size, writer) catch |err| return session.transport_failed(err);
+    session.drain_completions(state);
+    check_status(state, operation, status);
+}
+
+fn memory_write(session: *Session, state: State, operation: []const u8, address: u32, bytes: []const u8) !void {
+    try session.prepare_connection(state);
+    const status = session.client.write(address, bytes) catch |err| return session.transport_failed(err);
+    session.drain_completions(state);
+    check_status(state, operation, status);
+}
+
+fn memory_address(state: State, invocation: *const Invocation, comptime path: []const u8, size: usize) !u32 {
+    if (buffer.at(state, 1)) |view| {
+        const address = try view.address(0, size);
+        try invocation.pin(view.*);
+        return address;
+    }
+    const address = value.read(u32, state, 1) catch |err| raise_argument(state, path, 1, err);
+    try check_range(address, size);
+    return address;
+}
+
 const Memory = enum { alloc, free, write, read };
 
 fn Memory_Binding(comptime operation: Memory) type {
@@ -535,17 +840,17 @@ fn Memory_Binding(comptime operation: Memory) type {
         fn invoke(state: State, invocation: *const Invocation) !c_int {
             const session = invocation.session;
             check_arg_count(state, path, if (operation == .free) 1 else 2);
-            const first = value.read(u32, state, 1) catch |err| raise_argument(state, path, 1, err);
             const client = session.client;
 
             switch (operation) {
                 .alloc => {
+                    const first = value.read(u32, state, 1) catch |err| raise_argument(state, path, 1, err);
                     const alignment = value.read(u32, state, 2) catch |err| raise_argument(state, path, 2, err);
                     if (first == 0)
                         raise_argument(state, path, 1, error.ExpectedNonzeroSize);
                     if (alignment == 0 or !std.math.isPowerOfTwo(alignment))
                         raise_argument(state, path, 2, error.InvalidAlignment);
-                    try session.require_connection();
+                    try session.prepare_connection(state);
                     const result = client.alloc(first, alignment) catch |err| return session.transport_failed(err);
                     session.drain_completions(state);
                     switch (result) {
@@ -555,29 +860,42 @@ fn Memory_Binding(comptime operation: Memory) type {
                     return 1;
                 },
                 .free => {
-                    try session.require_connection();
-                    const status = client.free(first) catch |err| return session.transport_failed(err);
+                    const view = buffer.at(state, 1);
+                    var owner: ?*buffer.Allocation = null;
+                    if (view) |root| {
+                        if (!root.is_root)
+                            return error.ExpectedRootBuffer;
+                        owner = root.owner orelse return error.BufferReleased;
+                        if (owner.?.pins != 0)
+                            return error.BufferInUse;
+                    }
+                    const address = if (owner) |allocation|
+                        allocation.address orelse return error.BufferReleased
+                    else
+                        value.read(u32, state, 1) catch |err| raise_argument(state, path, 1, err);
+
+                    try session.prepare_connection(state);
+                    const status = client.free(address) catch |err| return session.transport_failed(err);
+                    if (status == .success) {
+                        if (owner) |allocation| {
+                            allocation.address = null;
+                        }
+                    }
                     session.drain_completions(state);
                     check_status(state, path, status);
                     return 0;
                 },
                 .write => {
                     const bytes = value.read_string(state, 2) catch |err| raise_argument(state, path, 2, err);
-                    try check_range(first, bytes.len);
-                    try session.require_connection();
-                    const status = client.write(first, bytes) catch |err| return session.transport_failed(err);
-                    session.drain_completions(state);
-                    check_status(state, path, status);
+                    const address = try memory_address(state, invocation, path, bytes.len);
+                    try memory_write(session, state, path, address, bytes);
                     return 0;
                 },
                 .read => {
                     const size = value.read(u32, state, 2) catch |err| raise_argument(state, path, 2, err);
-                    try check_range(first, size);
-                    try session.require_connection();
+                    const address = try memory_address(state, invocation, path, size);
                     var output: std.Io.Writer.Allocating = .init(invocation.allocator);
-                    const status = client.read(first, size, &output.writer) catch |err| return session.transport_failed(err);
-                    session.drain_completions(state);
-                    check_status(state, path, status);
+                    try memory_read(session, state, path, address, size, &output.writer);
                     value.push_string(state, output.written());
                     return 1;
                 },
@@ -627,8 +945,8 @@ fn raise_argument(state: State, operation: []const u8, index: usize, err: anyerr
 }
 
 fn raise(state: State, comptime format: []const u8, args: anytype) noreturn {
-    var buffer: [512]u8 = undefined;
-    value.push_string(state, std.fmt.bufPrint(&buffer, format, args) catch "RPC error");
+    var message: [512]u8 = undefined;
+    value.push_string(state, std.fmt.bufPrint(&message, format, args) catch "RPC error");
     _ = lua.lua_error(state);
     unreachable;
 }

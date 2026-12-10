@@ -30,12 +30,12 @@ pub fn main(init: std.process.Init) !void {
                 request_alignment = @max(request_alignment, argument.encoding.aligned_slice);
             }
         }
-        try render_call(writer, call, arguments, takes_callback(schema, call, seen));
+        try render_call(writer, schema, call, arguments, takes_callback(schema, call, seen));
     }
     try writer.writeAll("};\npub const ARC = struct {\n");
     for (schema.async_calls) |call| {
         const arguments = try classify_arguments(allocator, schema, call, .arc);
-        try render_arc(writer, call, arguments, takes_callback(schema, call, seen));
+        try render_arc(writer, schema, call, arguments, takes_callback(schema, call, seen));
     }
     try writer.writeAll("};\n");
 
@@ -43,6 +43,7 @@ pub fn main(init: std.process.Init) !void {
     try render_lua_registry(writer, "lua_calls", "Call", schema.syscalls);
     try render_lua_registry(writer, "lua_arcs", "ARC", schema.async_calls);
     try render_lua_enums(writer, schema);
+    try render_lua_scalars(writer, schema);
     try writer.writeAll("/// ABI aggregates and their guest layouts, registered in the Lua interpreter.\npub const lua_aggregates = .{\n");
     try render_lua_aggregates(writer, schema, schema.root);
     try writer.writeAll("};\n");
@@ -68,12 +69,12 @@ pub fn main(init: std.process.Init) !void {
     try output.replace(init.io);
 }
 
-fn render_call(writer: *std.Io.Writer, call: model.GenericCall, arguments: []const Argument, unsupported: bool) !void {
+fn render_call(writer: *std.Io.Writer, schema: model.Document, call: model.GenericCall, arguments: []const Argument, unsupported: bool) !void {
     const id = @backingInt(call.uid);
     if (id == 0 or id >= @backingInt(wire_memory_first))
         return error.InvalidSyscallId;
     try writer.print("pub const {f} = struct {{\npub const id: u32 = {d};\nconst function = abi.{f};\n", .{ name(call), id, path(call) });
-    try render_request(writer, call, arguments, unsupported, "function");
+    try render_request(writer, schema, call, arguments, unsupported, "function");
     try writer.writeAll("/// The successful native return type before projecting it onto the wire.\npub const Lua_Result = wire.Output_Type(@TypeOf(function));\n");
     try writer.writeAll("pub const Error_Code = enum(u16) { success = 0,\n");
     for (call.errors) |err| {
@@ -138,9 +139,9 @@ fn render_call(writer: *std.Io.Writer, call: model.GenericCall, arguments: []con
 
 const wire_memory_first = @import("wire").Memory_Call.alloc;
 
-fn render_arc(writer: *std.Io.Writer, call: model.GenericCall, arguments: []const Argument, unsupported: bool) !void {
+fn render_arc(writer: *std.Io.Writer, schema: model.Document, call: model.GenericCall, arguments: []const Argument, unsupported: bool) !void {
     try writer.print("pub const {f} = struct {{\npub const id: u32 = {d};\npub const Native = abi.{f};\n", .{ name(call), @backingInt(call.uid), path(call) });
-    try render_request(writer, call, arguments, unsupported, "Native.init");
+    try render_request(writer, schema, call, arguments, unsupported, "Native.init");
     const retain_bytes = for (arguments) |argument| {
         if (argument.encoding == .bytes)
             break true;
@@ -222,7 +223,7 @@ fn classify_argument(schema: model.Document, index: model.TypeIndex, kind: Reque
     };
 }
 
-fn render_request(writer: *std.Io.Writer, call: model.GenericCall, arguments: []const Argument, unsupported: bool, function: []const u8) !void {
+fn render_request(writer: *std.Io.Writer, schema: model.Document, call: model.GenericCall, arguments: []const Argument, unsupported: bool, function: []const u8) !void {
     try writer.writeAll("/// The ABI namespace and name exposed to Lua.\npub const lua_path: [:0]const u8 = ");
     try write_lua_path(writer, call.full_qualified_name);
     try writer.print(
@@ -233,6 +234,11 @@ fn render_request(writer: *std.Io.Writer, call: model.GenericCall, arguments: []
     try writer.writeAll("/// Which logical inputs admit a null address.\npub const lua_nullable = .{");
     for (arguments) |argument| {
         try writer.print("{},", .{argument.nullable});
+    }
+    try writer.writeAll("};\n/// The guest data pointer accepted by each Lua argument, if any.\npub const lua_buffers = .{");
+    for (call.logic_inputs) |param| {
+        try render_buffer_argument(writer, schema, param.type);
+        try writer.writeByte(',');
     }
     try writer.writeAll("};\n/// Logical arguments carried by the request frame.\npub const Request = struct {\n");
     for (call.logic_inputs, arguments, 0..) |param, argument, index| {
@@ -291,7 +297,35 @@ fn render_lua_enums(writer: *std.Io.Writer, schema: model.Document) !void {
         const parts = enumeration.full_qualified_name;
         try writer.writeAll(".{ .path = ");
         try write_lua_path(writer, parts);
-        try writer.print(", .Enum = abi.{f} }},\n", .{Qualified{ .parts = parts, .separator = '.' }});
+        const layout = enumeration.backing_type.abi_placement();
+        try writer.print(", .Enum = abi.{f}, .size = {d}, .alignment = {d} }},\n", .{
+            Qualified{ .parts = parts, .separator = '.' }, layout.size, layout.alignment,
+        });
+    }
+    try writer.writeAll("};\n");
+}
+
+fn render_lua_scalars(writer: *std.Io.Writer, schema: model.Document) !void {
+    try writer.writeAll("/// Primitive guest types exposed under rpc.\npub const lua_scalars = .{\n");
+    const scalars: []const model.StandardType = &.{ .bool, .u8, .u16, .u32, .u64, .i8, .i16, .i32, .i64, .usize, .isize, .f32, .f64 };
+    for (scalars) |scalar| {
+        const layout = scalar.abi_placement();
+        try writer.print(".{{ .path = \"{s}\", .Native = ", .{@tagName(scalar)});
+        switch (scalar) {
+            .usize => try writer.print("u{d}", .{model.pointer_size * 8}),
+            .isize => try writer.print("i{d}", .{model.pointer_size * 8}),
+            else => try writer.writeAll(@tagName(scalar)),
+        }
+        try writer.print(", .size = {d}, .alignment = {d} }},\n", .{ layout.size, layout.alignment });
+    }
+    try writer.writeAll("};\n/// Resource handle types with integer Lua values.\npub const lua_resources = .{\n");
+    for (schema.resources) |resource| {
+        const parts = resource.full_qualified_name;
+        try writer.writeAll(".{ .path = ");
+        try write_lua_path(writer, parts);
+        try writer.print(", .Native = abi.{f}, .size = {d}, .alignment = {d} }},\n", .{
+            Qualified{ .parts = parts, .separator = '.' }, model.pointer_size, model.pointer_size,
+        });
     }
     try writer.writeAll("};\n");
 }
@@ -307,13 +341,65 @@ fn render_lua_aggregates(writer: *std.Io.Writer, schema: model.Document, declara
             const parts = decl.full_qualified_name;
             try writer.writeAll(".{ .path = ");
             try write_lua_path(writer, parts);
-            try writer.print(", .Native = abi.{f}, .size = {d}, .alignment = {d} }},\n", .{
+            try writer.print(", .Native = abi.{f}, .size = {d}, .alignment = {d}, .offsets = .{{", .{
                 Qualified{ .parts = parts, .separator = '.' },
                 layout.size,
                 layout.alignment,
             });
+            const fields: []const model.StructField = switch (decl.data) {
+                .@"struct" => |index| schema.get_struct(schema.get_type(index).@"struct").native_fields,
+                .@"union" => |index| schema.get_union(schema.get_type(index).@"union").native_fields,
+                else => &.{},
+            };
+            for (fields) |field| {
+                try writer.print("{d},", .{field.offset.?});
+            }
+            try writer.writeAll("} },\n");
         }
         try render_lua_aggregates(writer, schema, decl.children);
+    }
+}
+
+fn resolved_type(schema: model.Document, index: model.TypeIndex) model.Type {
+    return switch (schema.get_type(index).*) {
+        .alias => |child| resolved_type(schema, child),
+        .typedef => |alias| resolved_type(schema, alias.alias),
+        else => |ty| ty,
+    };
+}
+
+fn render_buffer_argument(writer: *std.Io.Writer, schema: model.Document, index: model.TypeIndex) !void {
+    switch (resolved_type(schema, index)) {
+        .optional => |child| try render_buffer_argument(writer, schema, child),
+        .well_known => |known| switch (known) {
+            .str, .bytestr, .bytebuf => try writer.writeAll(".{ .element = \"u8\", .is_array = true, .length = 0, .alignment = 1 }"),
+            .anyptr => try writer.writeAll(".{ .element = \"\", .is_array = false, .length = 0, .alignment = 1 }"),
+            else => try writer.writeAll("null"),
+        },
+        .ptr => |ptr| {
+            const pointee = resolved_type(schema, ptr.child);
+            const fixed = ptr.size == .one and pointee == .array;
+            const element = if (fixed) resolved_type(schema, pointee.array.child) else pointee;
+            const path_parts: ?model.FQN = switch (element) {
+                .@"struct" => |decl| schema.get_struct(decl).full_qualified_name,
+                .@"union" => |decl| schema.get_union(decl).full_qualified_name,
+                .@"enum" => |decl| schema.get_enum(decl).full_qualified_name,
+                .bitstruct => |decl| schema.get_bitstruct(decl).full_qualified_name,
+                .resource => |decl| schema.get_resource(decl).full_qualified_name,
+                .well_known => null,
+                else => return writer.writeAll("null"),
+            };
+            try writer.writeAll(".{ .element = ");
+            if (path_parts) |parts| {
+                try write_lua_path(writer, parts);
+            } else {
+                try writer.print("\"{s}\"", .{@tagName(element.well_known)});
+            }
+            try writer.print(", .is_array = {}, .length = {d}, .alignment = {d} }}", .{
+                fixed or ptr.size != .one, if (fixed) pointee.array.size else 0, ptr.alignment.?,
+            });
+        },
+        else => try writer.writeAll("null"),
     }
 }
 

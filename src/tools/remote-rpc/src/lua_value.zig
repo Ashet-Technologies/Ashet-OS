@@ -5,11 +5,30 @@ const wire = client.wire;
 const enum_value = @import("lua_enum.zig");
 
 const State = *lua.lua_State;
-var aggregate_registry_key: u8 = 0;
+var type_registry_key: u8 = 0;
 
-const Aggregate_Type = struct {
-    size: u64,
-    alignment: u64,
+/// A Lua value's codec for bytes in guest memory.
+pub const Memory_Codec = struct {
+    size: usize,
+    encode: *const fn (State, c_int, []u8) anyerror!void,
+    decode: *const fn (State, []const u8) anyerror!void,
+};
+
+/// The byte range and conversion used by a named member of an aggregate.
+pub const Member = struct {
+    name: []const u8,
+    offset: u32,
+    codec: Memory_Codec,
+    packed_word: bool = false,
+};
+
+/// The identity, guest layout, and codecs registered for a Lua ABI type table.
+pub const Descriptor = struct {
+    name: []const u8,
+    alignment: u32,
+    codec: Memory_Codec,
+    is_aggregate: bool = false,
+    members: []const Member = &.{},
     from_int: lua.lua_CFunction = null,
     to_int: lua.lua_CFunction = null,
 };
@@ -17,7 +36,7 @@ const Aggregate_Type = struct {
 /// Installs the ABI aggregate registry and the global bitstruct conversions.
 pub fn install_aggregates(state: State) void {
     lua.lua_newtable(state);
-    lua.lua_rawsetp(state, lua.LUA_REGISTRYINDEX, &aggregate_registry_key);
+    lua.lua_rawsetp(state, lua.LUA_REGISTRYINDEX, &type_registry_key);
 
     lua.lua_newtable(state);
     lua.lua_pushcfunction(state, bitstruct_from_int);
@@ -31,11 +50,7 @@ pub fn install_aggregates(state: State) void {
 pub fn register_aggregate(state: State, comptime entry: anytype) void {
     const Binding = Aggregate_Binding(entry);
     const table = lua.lua_absindex(state, -1);
-    _ = lua.lua_rawgetp(state, lua.LUA_REGISTRYINDEX, &aggregate_registry_key);
-    lua.lua_pushvalue(state, table);
-    lua.lua_pushlightuserdata(state, @constCast(&Binding.descriptor));
-    lua.lua_rawset(state, -3);
-    lua.lua_pop(state, 1);
+    register_type(state, &Binding.descriptor);
 
     _ = lua.luaL_newmetatable(state, entry.path);
     lua.lua_pushcfunction(state, Binding.index);
@@ -56,28 +71,47 @@ pub fn register_aggregate(state: State, comptime entry: anytype) void {
     _ = lua.lua_setmetatable(state, table);
 }
 
-/// Returns the size in bytes of an aggregate type in the guest ABI.
+/// Adds a scalar type table to the guest layout registry.
+pub fn register_scalar(state: State, comptime T: type, comptime entry: anytype) void {
+    const descriptor: Descriptor = comptime .{
+        .name = entry.path,
+        .alignment = entry.alignment,
+        .codec = memory_codec(T, entry.size),
+    };
+    register_type(state, &descriptor);
+}
+
+fn register_type(state: State, descriptor: *const Descriptor) void {
+    _ = lua.lua_rawgetp(state, lua.LUA_REGISTRYINDEX, &type_registry_key);
+    lua.lua_pushvalue(state, -2);
+    lua.lua_pushlightuserdata(state, @constCast(descriptor));
+    lua.lua_rawset(state, -3);
+    lua.lua_pop(state, 1);
+}
+
+/// Returns the size in bytes of a type in the guest ABI.
 pub fn size_of(maybe_state: ?State) callconv(.c) c_int {
     const state = maybe_state.?;
-    const descriptor = aggregate_type_at(state, 1) orelse return lua.luaL_error(state, "rpc.sizeOf expects an ABI aggregate type");
-    lua.lua_pushinteger(state, @intCast(descriptor.size));
+    const descriptor = type_at(state, 1) orelse return lua.luaL_error(state, "rpc.sizeOf expects an ABI type");
+    lua.lua_pushinteger(state, @intCast(descriptor.codec.size));
     return 1;
 }
 
-/// Returns the alignment in bytes of an aggregate type in the guest ABI.
+/// Returns the alignment in bytes of a type in the guest ABI.
 pub fn align_of(maybe_state: ?State) callconv(.c) c_int {
     const state = maybe_state.?;
-    const descriptor = aggregate_type_at(state, 1) orelse return lua.luaL_error(state, "rpc.alignOf expects an ABI aggregate type");
+    const descriptor = type_at(state, 1) orelse return lua.luaL_error(state, "rpc.alignOf expects an ABI type");
     lua.lua_pushinteger(state, @intCast(descriptor.alignment));
     return 1;
 }
 
-fn aggregate_type_at(state: State, index: c_int) ?*const Aggregate_Type {
+/// Looks up the guest representation associated with a registered Lua type table.
+pub fn type_at(state: State, index: c_int) ?*const Descriptor {
     if (!lua.lua_istable(state, index))
         return null;
 
     const position = lua.lua_absindex(state, index);
-    _ = lua.lua_rawgetp(state, lua.LUA_REGISTRYINDEX, &aggregate_registry_key);
+    _ = lua.lua_rawgetp(state, lua.LUA_REGISTRYINDEX, &type_registry_key);
     lua.lua_pushvalue(state, position);
     const kind = lua.lua_rawget(state, -2);
     const ptr = lua.lua_touserdata(state, -1);
@@ -89,14 +123,14 @@ fn aggregate_type_at(state: State, index: c_int) ?*const Aggregate_Type {
 
 fn bitstruct_from_int(maybe_state: ?State) callconv(.c) c_int {
     const state = maybe_state.?;
-    const descriptor = aggregate_type_at(state, 1) orelse return lua.luaL_error(state, "bitstruct.from_int expects an ABI bitstruct type");
+    const descriptor = type_at(state, 1) orelse return lua.luaL_error(state, "bitstruct.from_int expects an ABI bitstruct type");
     const convert = descriptor.from_int orelse return lua.luaL_error(state, "bitstruct.from_int expects an ABI bitstruct type");
     return convert(state);
 }
 
 fn bitstruct_to_int(maybe_state: ?State) callconv(.c) c_int {
     const state = maybe_state.?;
-    const descriptor = aggregate_type_at(state, 1) orelse return lua.luaL_error(state, "bitstruct.to_int expects an ABI bitstruct type");
+    const descriptor = type_at(state, 1) orelse return lua.luaL_error(state, "bitstruct.to_int expects an ABI bitstruct type");
     const convert = descriptor.to_int orelse return lua.luaL_error(state, "bitstruct.to_int expects an ABI bitstruct type");
     return convert(state);
 }
@@ -110,11 +144,33 @@ fn Aggregate_Binding(comptime entry: anytype) type {
 
     return struct {
         const writable = info == .@"struct" and Backing == null;
-        const descriptor: Aggregate_Type = .{
-            .size = entry.size,
+        const descriptor: Descriptor = .{
+            .name = entry.path,
             .alignment = entry.alignment,
+            .codec = memory_codec(T, entry.size),
+            .is_aggregate = true,
+            .members = &members,
             .from_int = if (Backing != null) from_int else null,
             .to_int = if (Backing != null) to_int else null,
+        };
+
+        const members = blk: {
+            var result: [fields.len]Member = undefined;
+            var count: usize = 0;
+            for (fields, 0..) |name, position| {
+                if (std.mem.startsWith(u8, name, "_reserved"))
+                    continue;
+
+                const Field = @FieldType(T, name);
+                result[count] = .{
+                    .name = name,
+                    .offset = if (Backing != null) 0 else entry.offsets[position],
+                    .codec = if (Backing != null) packed_codec(T, name) else memory_codec(Field, @sizeOf(Field)),
+                    .packed_word = Backing != null,
+                };
+                count += 1;
+            }
+            break :blk result[0..count].*;
         };
 
         fn construct(maybe_state: ?State) callconv(.c) c_int {
@@ -181,6 +237,47 @@ fn Aggregate_Binding(comptime entry: anytype) type {
             return lua.luaL_error(state, "%s: %s", path.ptr, @errorName(err).ptr);
         }
     };
+}
+
+fn memory_codec(comptime T: type, comptime size: usize) Memory_Codec {
+    std.debug.assert(size == @sizeOf(T));
+    const Codec = struct {
+        fn encode(state: State, index: c_int, bytes: []u8) !void {
+            var writer: std.Io.Writer = .fixed(bytes);
+            try wire.put(&writer, try read(T, state, index));
+        }
+
+        fn decode(state: State, bytes: []const u8) !void {
+            push(state, try wire.decode_value(bytes, T));
+        }
+    };
+    return .{ .size = size, .encode = Codec.encode, .decode = Codec.decode };
+}
+
+fn packed_codec(comptime T: type, comptime name: []const u8) Memory_Codec {
+    const Field = @FieldType(T, name);
+    const Codec = struct {
+        fn encode(state: State, index: c_int, bytes: []u8) !void {
+            var native = try wire.decode_value(bytes, T);
+            @field(native, name) = try read(Field, state, index);
+            var writer: std.Io.Writer = .fixed(bytes);
+            try wire.put(&writer, native);
+        }
+
+        fn decode(state: State, bytes: []const u8) !void {
+            const native = try wire.decode_value(bytes, T);
+            const field = @field(native, name);
+            if (@typeInfo(Field) == .@"enum" and !@typeInfo(Field).@"enum".is_exhaustive) {
+                push(state, field);
+            } else if (@typeInfo(Field) == .@"enum") {
+                const backing: @typeInfo(Field).@"enum".tag_type = @bitCast(field);
+                push(state, std.enums.fromInt(Field, backing) orelse return error.InvalidEnumValue);
+            } else {
+                push(state, field);
+            }
+        }
+    };
+    return .{ .size = @sizeOf(T), .encode = Codec.encode, .decode = Codec.decode };
 }
 
 fn Aggregate_Storage(comptime T: type) type {
@@ -254,6 +351,22 @@ pub fn read_inline_slice(comptime T: type, allocator: std.mem.Allocator, state: 
     if (count > wire.downstream_limit / @max(1, @sizeOf(Element)))
         return error.RequestTooLarge;
 
+    try require_array(state, table, count);
+    const elements = try allocator.alloc(Element, count);
+    for (elements, 1..) |*element, position| {
+        _ = lua.lua_rawgeti(state, table, @intCast(position));
+        element.* = try read(Element, state, -1);
+        lua.lua_pop(state, 1);
+    }
+    return .{ .literal = elements };
+}
+
+/// Checks that a Lua table consists of exactly count consecutive integer keys starting at one.
+pub fn require_array(state: State, index: c_int, count: usize) !void {
+    const table = try require_table(state, index);
+    if (lua.lua_rawlen(state, table) != count)
+        return error.InvalidArrayLength;
+
     lua.lua_pushnil(state);
     var present: usize = 0;
     while (lua.lua_next(state, table) != 0) {
@@ -265,14 +378,6 @@ pub fn read_inline_slice(comptime T: type, allocator: std.mem.Allocator, state: 
     }
     if (present != count)
         return error.ExpectedArray;
-
-    const elements = try allocator.alloc(Element, count);
-    for (elements, 1..) |*element, position| {
-        _ = lua.lua_rawgeti(state, table, @intCast(position));
-        element.* = try read(Element, state, -1);
-        lua.lua_pop(state, 1);
-    }
-    return .{ .literal = elements };
 }
 
 /// Reads and validates a logical ABI argument in its projected wire representation.

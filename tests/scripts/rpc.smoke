@@ -14,3 +14,5 @@ wait "remote-rpc listening on COM2"
 lua-load ./rpc.lua
 lua-call check_rpc "hello from Lua"
 lua-call check_rpc 42
+lua-call check_buffers
+lua-call check_buffer_arcs

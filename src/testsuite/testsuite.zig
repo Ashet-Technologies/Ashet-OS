@@ -196,8 +196,9 @@ fn run_backend(
         const socket = backend.take_serial() orelse break :blk null;
         break :blk .{ .io = io, .allocator = init.gpa, .connection = .{ .socket = socket } };
     } else null;
+    var machine: runner.Runner(Backend) = undefined;
     {
-        var machine: runner.Runner(Backend) = .{
+        machine = .{
             .backend = &backend,
             .allocator = init.gpa,
             .timeouts = options.timeouts,
