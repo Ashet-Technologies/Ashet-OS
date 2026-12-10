@@ -39,7 +39,7 @@ const Server = struct {
     port: serial.SerialPort,
     allocations: std.AutoHashMap(u32, Block),
     allocator: std.mem.Allocator,
-    receiver: wire.Receiver = .{},
+    receiver: wire.Aligned_Receiver(generated.request_alignment) = .{},
     pending: std.DoublyLinkedList = .{},
     ready: std.DoublyLinkedList = .{},
     read_buffer: [512]u8 = undefined,

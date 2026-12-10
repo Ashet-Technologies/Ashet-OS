@@ -1,22 +1,26 @@
 const std = @import("std");
 const rpc = @import("client");
+const lua_cli = @import("lua_cli.zig");
 
 const Call = rpc.abi.Call;
 const Timer = rpc.abi.ARC.clock_Timer;
 
-pub fn main(init: std.process.Init) !void {
+pub fn main(init: std.process.Init) !u8 {
     const allocator = init.arena.allocator();
     const args = try init.minimal.args.toSlice(allocator);
 
     if (args.len == 2 and std.mem.eql(u8, args[1], "--help")) {
         try std.Io.File.stdout().writeStreamingAll(init.io,
-            \\Usage: ashet-remote-rpc [--timeout-ms N] --unix PATH smoke
-            \\       ashet-remote-rpc [--timeout-ms N] --serial DEVICE smoke
-            \\       ashet-remote-rpc [--timeout-ms N] --unix PATH dump ADDRESS SIZE OUTPUT
-            \\       ashet-remote-rpc [--timeout-ms N] --serial DEVICE dump ADDRESS SIZE OUTPUT
+            \\Usage: ashet-remote-rpc [--timeout-ms N] {--unix PATH | --serial DEVICE} [COMMAND]
+            \\
+            \\With no command, start an interactive Lua session.
+            \\  run FILE [ARGS...]      Run a Lua script. Use - for stdin.
+            \\  -e CHUNK               Evaluate a Lua chunk.
+            \\  smoke                  Exercise the RPC connection.
+            \\  dump ADDRESS SIZE FILE Stream target memory to FILE.
             \\
         );
-        return;
+        return 0;
     }
 
     var pos: usize = 1;
@@ -27,22 +31,12 @@ pub fn main(init: std.process.Init) !void {
             return error.InvalidTimeout;
         pos += 2;
     }
-    if (args.len - pos < 3)
-        return error.ExpectedConnectionAndCommand;
+    if (args.len - pos < 2)
+        return error.ExpectedConnection;
 
     const mode = args[pos];
-    const command = args[pos + 2];
-    const command_args = args[pos + 3 ..];
-    const run_smoke = std.mem.eql(u8, command, "smoke");
-    if (run_smoke) {
-        if (command_args.len != 0)
-            return error.UnexpectedArgument;
-    } else {
-        if (!std.mem.eql(u8, command, "dump"))
-            return error.UnknownCommand;
-        if (command_args.len != 3)
-            return error.ExpectedAddressSizeAndOutput;
-    }
+    const command_args = args[pos + 2 ..];
+    const command = try parse_command(command_args);
     const connection: rpc.Connection = if (std.mem.eql(u8, mode, "--unix"))
         try .connect_unix(init.io, args[pos + 1])
     else if (std.mem.eql(u8, mode, "--serial"))
@@ -58,24 +52,69 @@ pub fn main(init: std.process.Init) !void {
     };
     defer client.deinit();
 
-    if (run_smoke) {
-        try smoke(&client);
-        try std.Io.File.stdout().writeStreamingAll(init.io, "remote-rpc smoke passed\n");
-    } else {
-        const address = try std.fmt.parseInt(u32, command_args[0], 0);
-        const size = try std.fmt.parseInt(u32, command_args[1], 0);
-        var output = try std.Io.Dir.cwd().createFileAtomic(init.io, command_args[2], .{});
-        defer output.deinit(init.io);
-        var buffer: [8192]u8 = undefined;
-        var writer = output.file.writer(init.io, &buffer);
-        try check_status(try client.read(address, size, &writer.interface), .success);
-        try writer.interface.flush();
-        try output.link(init.io);
+    switch (command) {
+        .lua => |lua_mode| return lua_cli.run(&client, lua_mode),
+        .smoke => {
+            try smoke(&client);
+            try std.Io.File.stdout().writeStreamingAll(init.io, "remote-rpc smoke passed\n");
+        },
+        .dump => {
+            const address = try std.fmt.parseInt(u32, command_args[1], 0);
+            const size = try std.fmt.parseInt(u32, command_args[2], 0);
+            var output = try std.Io.Dir.cwd().createFileAtomic(init.io, command_args[3], .{});
+            defer output.deinit(init.io);
+            var buffer: [8192]u8 = undefined;
+            var writer = output.file.writer(init.io, &buffer);
+            try check_status(try client.read(address, size, &writer.interface), .success);
+            try writer.interface.flush();
+            try output.link(init.io);
+        },
     }
+    return 0;
+}
+
+const Command = union(enum) { lua: lua_cli.Mode, smoke, dump };
+
+fn parse_command(args: []const [:0]const u8) !Command {
+    if (args.len == 0)
+        return .{ .lua = .interactive };
+
+    const command = args[0];
+    if (std.mem.eql(u8, command, "run")) {
+        if (args.len < 2)
+            return error.ExpectedScript;
+        return .{ .lua = .{ .script = args[1..] } };
+    }
+    if (std.mem.eql(u8, command, "-e")) {
+        if (args.len != 2)
+            return error.ExpectedLuaChunk;
+        return .{ .lua = .{ .expression = args[1] } };
+    }
+    if (std.mem.eql(u8, command, "smoke")) {
+        if (args.len != 1)
+            return error.UnexpectedArgument;
+        return .smoke;
+    }
+    if (std.mem.eql(u8, command, "dump")) {
+        if (args.len != 4)
+            return error.ExpectedAddressSizeAndOutput;
+        return .dump;
+    }
+    return error.UnknownCommand;
 }
 
 fn smoke(client: *rpc.Client) !void {
     _ = try checked(Call.clock_monotonic.Response, try client.call(Call.clock_monotonic, .{}));
+    const find_filesystem = Call.fs_find_filesystem;
+    const filesystem_name = "SYS";
+    const filesystem = try checked(find_filesystem.Response, try client.call_literal(find_filesystem, .{ .name = .{ .literal = filesystem_name } }));
+    if (filesystem != .system)
+        return error.SystemFilesystemNotFound;
+
+    const invalid_filesystem = try checked(find_filesystem.Response, try client.call_literal(find_filesystem, .{ .name = .{ .literal = "SYS:" } }));
+    if (invalid_filesystem != .invalid)
+        return error.InvalidFilesystemNameAccepted;
+
     const name = try checked(Call.process_get_file_name.Response, try client.call(Call.process_get_file_name, .{
         .target = rpc.wire.address(@FieldType(Call.process_get_file_name.Request, "target"), 0),
     }));
@@ -105,7 +144,12 @@ fn smoke(client: *rpc.Client) !void {
     for (&pattern, 0..) |*byte, i| {
         byte.* = @truncate(i ^ (i >> 8));
     }
+    @memcpy(pattern[0..filesystem_name.len], filesystem_name);
     try check_status(try client.write(ptr, &pattern), .success);
+    const referenced_filesystem = try checked(find_filesystem.Response, try client.call(find_filesystem, .{ .name = .{ .address = ptr, .count = filesystem_name.len } }));
+    if (referenced_filesystem != filesystem)
+        return error.SystemFilesystemNotFound;
+
     var copy: [len]u8 = undefined;
     var copy_writer: std.Io.Writer = .fixed(&copy);
     try check_status(try client.read(ptr, len, &copy_writer), .success);

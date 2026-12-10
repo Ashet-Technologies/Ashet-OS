@@ -103,9 +103,20 @@ pub const Client = struct {
 
     /// Invokes a syscall using its generated request and response types.
     pub fn call(client: *Client, comptime Call: type, args: Call.Request) !Result(Call.Response) {
+        return client.call_request(Call, args, false);
+    }
+
+    /// Invokes a syscall with a request that can contain inline immutable slices.
+    pub fn call_literal(client: *Client, comptime Call: type, args: Call.Literal_Request) !Result(Call.Response) {
+        return client.call_request(Call, args, true);
+    }
+
+    fn call_request(client: *Client, comptime Call: type, args: anytype, comptime use_literals: bool) !Result(Call.Response) {
         var request: [wire.downstream_limit]u8 = undefined;
         var writer: std.Io.Writer = .fixed(&request);
-        try Call.encode(&writer, args);
+        const encode = if (use_literals) Call.encode_literal else Call.encode;
+        encode(&writer, args) catch |err|
+            return if (use_literals and err == error.WriteFailed) error.RequestTooLarge else err;
         var response: std.Io.Writer.Allocating = .init(client.allocator);
         defer response.deinit();
         const status = try client.call_raw(Call.id, writer.buffered(), &response.writer);
@@ -124,9 +135,20 @@ pub const Client = struct {
 
     /// Schedules a typed ARC and returns its request ID on acknowledgement.
     pub fn schedule(client: *Client, comptime ARC: type, inputs: ARC.Request) !Result(u32) {
+        return client.schedule_request(ARC, inputs, false);
+    }
+
+    /// Schedules an ARC with a request that can contain inline byte strings.
+    pub fn schedule_literal(client: *Client, comptime ARC: type, inputs: ARC.Literal_Request) !Result(u32) {
+        return client.schedule_request(ARC, inputs, true);
+    }
+
+    fn schedule_request(client: *Client, comptime ARC: type, inputs: anytype, comptime use_literals: bool) !Result(u32) {
         var request: [wire.downstream_limit]u8 = undefined;
         var writer: std.Io.Writer = .fixed(&request);
-        try ARC.encode(&writer, inputs);
+        const encode = if (use_literals) ARC.encode_literal else ARC.encode;
+        encode(&writer, inputs) catch |err|
+            return if (use_literals and err == error.WriteFailed) error.RequestTooLarge else err;
         const id = client.new_id();
         try client.send(.{ .schedule = .{ .id = id, .arc_type = ARC.id } }, writer.buffered());
         var sink: std.Io.Writer = .fixed(&.{});
@@ -144,12 +166,19 @@ pub const Client = struct {
 
     /// Returns the next queued or incoming ARC completion with an owned payload.
     pub fn next_completion(client: *Client) !Completion {
-        if (client.completions.items.len != 0)
-            return client.completions.orderedRemove(0);
+        if (client.take_queued_completion()) |completion|
+            return completion;
         const header = try client.receive_header();
         if (header.header != .completed)
             return error.UnexpectedReturn;
         return client.read_completion(header);
+    }
+
+    /// Takes the oldest completion collected during a request without reading the transport.
+    pub fn take_queued_completion(client: *Client) ?Completion {
+        if (client.completions.items.len == 0)
+            return null;
+        return client.completions.orderedRemove(0);
     }
 
     /// Allocates aligned memory in the target process and returns its address.

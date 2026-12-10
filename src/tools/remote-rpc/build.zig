@@ -46,13 +46,26 @@ pub fn build(b: *std.Build) void {
             .{ .name = "serial", .module = serial.module("serial") },
         },
     });
+
+    const lua_dep = b.dependencyLazy("lua", .{ .target = b.graph.host }) catch return;
+    const lua_headers = b.addTranslateC(.{
+        .root_source_file = b.path("src/lua_api.h"),
+        .target = b.graph.host,
+        .optimize = .debug,
+    });
+    lua_headers.addIncludePath(lua_dep.namedLazyPath("headers"));
+
     const executable = b.addExecutable(.{
         .name = "ashet-remote-rpc",
         .root_module = b.createModule(.{
             .target = b.graph.host,
             .root_source_file = b.path("src/main.zig"),
-            .imports = &.{.{ .name = "client", .module = client }},
+            .imports = &.{
+                .{ .name = "client", .module = client },
+                .{ .name = "lua", .module = lua_headers.createModule() },
+            },
         }),
     });
+    executable.root_module.linkLibrary(lua_dep.artifact("lua"));
     b.installArtifact(executable);
 }
