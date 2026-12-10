@@ -25,12 +25,15 @@ jobs:
             qemu: true
           - kernel: x86-hosted-linux
             runner: x86-hosted-linux
+            rpc: true
           - kernel: x86-pc-generic
             runner: x86-pc-generic-bios
             qemu: true
+            rpc: true
           - kernel: x86-pc-generic
             runner: x86-pc-generic-uefi
             qemu: true
+            rpc: true
 
         optimize_kernel:
           - false
@@ -96,6 +99,17 @@ jobs:
             --boot-timeout  20s \
             tests/scripts/bios.smoke
 
+      - name: Run RPC smoke script
+        if: matrix.platform.rpc
+        env:
+          RUN_TARGET: ${{ matrix.platform.runner }}
+        run: |
+          src/testsuite/zig-out/bin/testsuite \
+            --config        "tests/configs/$RUN_TARGET.ini" \
+            --artifacts-dir zig-out/smoke-test \
+            --boot-timeout  20s \
+            tests/scripts/rpc.smoke
+
       - name: Upload smoke test artifacts
         if: always()
         uses: actions/upload-artifact@v4
@@ -153,6 +167,14 @@ jobs:
             --artifacts-dir zig-out/smoke-test `
             --boot-timeout 20s `
             tests/scripts/bios.smoke
+
+      - name: Run Windows RPC smoke script
+        run: |
+          & ./src/testsuite/zig-out/bin/testsuite.exe `
+            --config tests/configs/x86-hosted-windows.ini `
+            --artifacts-dir zig-out/smoke-test `
+            --boot-timeout 20s `
+            tests/scripts/rpc.smoke
 
       - name: Upload smoke test artifacts
         if: always()
