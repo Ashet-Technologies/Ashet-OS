@@ -3,10 +3,18 @@
 ```sh
 zig-0.17.1 build x86-pc-generic
 zig-0.17.1 build --build-file src/testsuite/build.zig
-src/testsuite/zig-out/bin/testsuite \
+test_qemu_bin="$(just --evaluate test_qemu_bin)"
+PATH="$test_qemu_bin:$PATH" src/testsuite/zig-out/bin/testsuite \
   --config tests/configs/x86-pc-generic-bios.ini \
   tests/scripts/bios.smoke
 ```
+
+On Linux, `just test` and CI put the pinned QEMU from `zig-pkg` on `PATH`
+for the smoke tests.
+
+QEMU profiles can put `arg=-serial $RPC` after `arg=-serial $SYSLOG` to
+connect COM2 to Lua RPC. The runner opens the RPC socket for scripts with Lua
+commands. Other scripts attach COM2 to QEMU's `null` backend.
 
 ## Script commands
 

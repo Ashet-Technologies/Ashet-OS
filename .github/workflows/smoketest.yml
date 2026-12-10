@@ -15,22 +15,22 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        # VHC requires the Ashet QEMU fork, and arm-ashet-hc requires hardware.
+        # arm-ashet-hc requires hardware.
         platform:
+          - kernel: arm-ashet-vhc
+            runner: arm-ashet-vhc
+            qemu: true
           - kernel: rv32-qemu-virt
             runner: rv32-qemu-virt
-            qemu_package: qemu-system-riscv
-            qemu_executable: qemu-system-riscv32
+            qemu: true
           - kernel: x86-hosted-linux
             runner: x86-hosted-linux
           - kernel: x86-pc-generic
             runner: x86-pc-generic-bios
-            qemu_package: qemu-system-x86
-            qemu_executable: qemu-system-x86_64
+            qemu: true
           - kernel: x86-pc-generic
             runner: x86-pc-generic-uefi
-            qemu_package: qemu-system-x86
-            qemu_executable: qemu-system-x86_64
+            qemu: true
 
         optimize_kernel:
           - false
@@ -62,22 +62,9 @@ jobs:
           enableCrossOsArchive: true
 
       - name: Install system dependencies
-        env:
-          QEMU_PACKAGE: ${{ matrix.platform.qemu_package }}
-          QEMU_EXECUTABLE: ${{ matrix.platform.qemu_executable }}
-        shell: bash
         run: |
-          packages=(libgtk-3-dev libgl-dev)
-          if [[ -n "$QEMU_PACKAGE" ]]; then
-            packages+=("$QEMU_PACKAGE")
-          fi
-
           sudo apt-get update
-          sudo apt-get install -y "${packages[@]}"
-
-          if [[ -n "$QEMU_EXECUTABLE" ]]; then
-            "$QEMU_EXECUTABLE" --version
-          fi
+          sudo apt-get install -y libgtk-3-dev libgl-dev
 
       - name: Build ${{ matrix.platform.kernel }}
         env:
@@ -93,6 +80,11 @@ jobs:
         working-directory: src/testsuite
         run: |
           zig build test install
+
+      - name: Select pinned QEMU for smoke tests
+        if: matrix.platform.qemu
+        run: |
+          printf '%s\n' "$ZIG_LOCAL_PKG_DIR/ashet_qemu-11.1.4-b0rKmGV8ACHknvf3HLfZV4J-OEV4-FaM6NFC4UNnlNq3/x86_64-linux" >> "$GITHUB_PATH"
 
       - name: Run smoke script
         env:

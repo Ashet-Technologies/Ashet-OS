@@ -177,10 +177,10 @@ pub fn build(b: *std.Build) void {
                 @tagName(machine),
             });
             inline for (.{ os_files.embeds.items, os_files.copies.items }) |files| {
-            for (files) |file| {
-                const file_path = b.graph.wip_configuration.stringSlice(file.sub_path);
-                std.debug.print("- {s}\n", .{file_path});
-            }
+                for (files) |file| {
+                    const file_path = b.graph.wip_configuration.stringSlice(file.sub_path);
+                    std.debug.print("- {s}\n", .{file_path});
+                }
             }
         }
     }
@@ -595,16 +595,16 @@ const qemu_display_flags: std.EnumArray(QemuDisplayMode, []const []const u8) = .
 
 fn get_optional_named_file(write_files: *std.Build.Step.WriteFile, sub_path: []const u8) ?std.Build.LazyPath {
     inline for (.{ write_files.embeds.items, write_files.copies.items }) |files| {
-    for (files) |file| {
-        const file_path = write_files.step.owner.graph.wip_configuration.stringSlice(file.sub_path);
-        if (path_eql(file_path, sub_path))
-            return .{
-                .generated = .{
-                    .index = write_files.generated_directory,
-                    .sub_path = file_path,
-                },
-            };
-    }
+        for (files) |file| {
+            const file_path = write_files.step.owner.graph.wip_configuration.stringSlice(file.sub_path);
+            if (path_eql(file_path, sub_path))
+                return .{
+                    .generated = .{
+                        .index = write_files.generated_directory,
+                        .sub_path = file_path,
+                    },
+                };
+        }
     }
     return null;
 }
@@ -619,10 +619,10 @@ fn get_named_file(write_files: *std.Build.Step.WriteFile, sub_path: []const u8) 
         write_files.step.name,
     });
     inline for (.{ write_files.embeds.items, write_files.copies.items }) |files| {
-    for (files) |file| {
-        const file_path = write_files.step.owner.graph.wip_configuration.stringSlice(file.sub_path);
-        std.debug.print("- '{s}'\n", .{file_path});
-    }
+        for (files) |file| {
+            const file_path = write_files.step.owner.graph.wip_configuration.stringSlice(file.sub_path);
+            std.debug.print("- '{s}'\n", .{file_path});
+        }
     }
     std.process.exit(1);
 }

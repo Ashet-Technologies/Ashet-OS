@@ -42,12 +42,15 @@ pub const Config = struct {
     executable: []const u8,
     args: []const Argument,
     symbols: std.StringHashMapUnmanaged([]const u8),
+    has_rpc: bool = false,
 
+    /// Builds the QEMU command line with the sockets selected for this run.
     pub fn argv(
         self: Config,
         allocator: std.mem.Allocator,
         syslog: []const u8,
         qmp: []const u8,
+        rpc: ?[]const u8,
     ) ![][]const u8 {
         const result = try allocator.alloc([]const u8, self.args.len + 1);
         result[0] = self.executable;
@@ -57,6 +60,7 @@ pub const Config = struct {
                 .literal => |word| word,
                 .syslog => syslog,
                 .qmp => qmp,
+                .rpc => rpc orelse "null",
             };
         }
 
@@ -110,6 +114,7 @@ pub const Argument = union(enum) {
     literal: []const u8,
     syslog,
     qmp,
+    rpc,
 };
 
 const Section = enum { system, qemu, hosted, symbols };
@@ -153,6 +158,7 @@ const ParseState = struct {
 
     has_syslog: bool = false,
     has_qmp: bool = false,
+    has_rpc: bool = false,
 
     fn read_line(self: *ParseState, allocator: std.mem.Allocator, line: []const u8) !void {
         if (line[0] == '[') {
@@ -289,6 +295,15 @@ const ParseState = struct {
             self.has_qmp = true;
             return .qmp;
         }
+        if (std.mem.eql(u8, word, "$RPC")) {
+            if (section != .qemu)
+                return error.UnexpectedRpc;
+            if (self.has_rpc)
+                return error.DuplicateRpc;
+
+            self.has_rpc = true;
+            return .rpc;
+        }
 
         return .{ .literal = word };
     }
@@ -323,7 +338,7 @@ const ParseState = struct {
             },
         };
 
-        return .{ .driver = backend, .executable = executable, .args = self.args.items, .symbols = self.symbols };
+        return .{ .driver = backend, .executable = executable, .args = self.args.items, .symbols = self.symbols, .has_rpc = self.has_rpc };
     }
 };
 

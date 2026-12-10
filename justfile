@@ -12,11 +12,18 @@ rpc_dir := "zig-out/rpc"
 export ZIG_LOCAL_CACHE_DIR := join(justfile_directory(), ".zig-cache")
 export ZIG_LOCAL_PKG_DIR   := join(justfile_directory(), "zig-pkg")
 
+[windows]
+test_qemu_bin := join(ZIG_LOCAL_PKG_DIR, "ashet_qemu-11.1.4-b0rKmGV8ACHknvf3HLfZV4J-OEV4-FaM6NFC4UNnlNq3", "x86_64-windows")
+
+[linux]
+test_qemu_bin := join(ZIG_LOCAL_PKG_DIR, "ashet_qemu-11.1.4-b0rKmGV8ACHknvf3HLfZV4J-OEV4-FaM6NFC4UNnlNq3", "x86_64-linux")
+
 build:
     {{zig}} build {{default_params}} --summary none -Doptimize-kernel={{optimize_kernel}} -Doptimize-apps={{optimize_apps}} rv32-qemu-virt
     {{zig}} build {{default_params}} --summary none -Doptimize-kernel={{optimize_kernel}} -Doptimize-apps={{optimize_apps}}
 
 # Build the OS images and run the smoke test for every config.
+[env("PATH", test_qemu_bin + PATH_VAR_SEP + env("PATH"))]
 test: build
     {{zig}} build {{default_params}} --build-file src/tools/remote-rpc/build.zig test
     {{zig}} build {{default_params}}            \
@@ -25,7 +32,7 @@ test: build
         test install
 
     # TODO: ./zig-out/bin/testsuite --config tests/configs/arm-ashet-hc.ini       tests/scripts/bios.smoke
-    # TODO: ./zig-out/bin/testsuite --config tests/configs/arm-ashet-vhc.ini      tests/scripts/bios.smoke
+    ./zig-out/bin/testsuite --config tests/configs/arm-ashet-vhc.ini       tests/scripts/bios.smoke
     # TODO: ./zig-out/bin/testsuite --config tests/configs/rv32-ashet-base.ini    tests/scripts/bios.smoke
     ./zig-out/bin/testsuite --config tests/configs/rv32-qemu-virt.ini      tests/scripts/bios.smoke
     ./zig-out/bin/testsuite --config tests/configs/x86-hosted-linux.ini    tests/scripts/bios.smoke
@@ -35,6 +42,8 @@ test: build
     
     ./zig-out/bin/testsuite --config tests/configs/x86-hosted-linux.ini    tests/scripts/rpc.smoke
     ./zig-out/bin/testsuite --config tests/configs/x86-hosted-windows.ini  tests/scripts/rpc.smoke
+    ./zig-out/bin/testsuite --config tests/configs/x86-pc-generic-bios.ini tests/scripts/rpc.smoke
+    ./zig-out/bin/testsuite --config tests/configs/x86-pc-generic-uefi.ini tests/scripts/rpc.smoke
 
 [working-directory: 'src/kernel']
 build-kernel:

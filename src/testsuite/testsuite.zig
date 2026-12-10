@@ -178,11 +178,7 @@ fn run_backend(
     const io = init.io;
     const boot_deadline = std.Io.Clock.awake.now(io).toMilliseconds() +| options.timeouts.boot.milliseconds();
     var backend: Backend = undefined;
-    if (Backend == hosted.Hosted) {
-        try backend.start(io, init.gpa, init.environ_map, profile, dir, scratch, dsl.uses_lua(statements));
-    } else {
-        try backend.start(io, init.gpa, init.environ_map, profile, dir, scratch);
-    }
+    try backend.start(io, init.gpa, init.environ_map, profile, dir, scratch, dsl.uses_lua(statements));
     defer backend.deinit();
 
     backend.connect(boot_deadline) catch |err| {
@@ -192,10 +188,10 @@ fn run_backend(
         return error.Reported;
     };
 
-    const client: ?rpc.Client = if (Backend == hosted.Hosted) blk: {
-        const socket = backend.take_serial() orelse break :blk null;
-        break :blk .{ .io = io, .allocator = init.gpa, .connection = .{ .socket = socket } };
-    } else null;
+    const client: ?rpc.Client = if (backend.take_serial()) |socket|
+        .{ .io = io, .allocator = init.gpa, .connection = .{ .socket = socket } }
+    else
+        null;
     var machine: runner.Runner(Backend) = undefined;
     {
         machine = .{

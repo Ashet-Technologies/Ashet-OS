@@ -41,6 +41,7 @@ test "QEMU profile preserves argument order and symbol paths" {
         \\[qemu] # arguments
         \\exe="./tools/my qemu"
         \\arg=-serial $SYSLOG
+        \\arg=-serial $RPC
         \\arg=-drive "file=images/my #disk.img",format=raw # boot image
         \\arg=-append "one\"two\\three"
         \\arg=-qmp $QMP
@@ -55,12 +56,15 @@ test "QEMU profile preserves argument order and symbol paths" {
     const allocator = arena.allocator();
     var parser: config.Parser = .{ .allocator = allocator, .source = source };
     const profile = try parser.parse();
-    const args = try profile.argv(allocator, "unix:/syslog,server=off", "unix:/qmp,server=off");
+    try testing.expect(profile.has_rpc);
+    const args = try profile.argv(allocator, "unix:/syslog,server=off", "unix:/qmp,server=off", "unix:/rpc,server=off");
 
     const expected = [_][]const u8{
         "./tools/my qemu",
         "-serial",
         "unix:/syslog,server=off",
+        "-serial",
+        "unix:/rpc,server=off",
         "-drive",
         "file=images/my #disk.img,format=raw",
         "-append",
@@ -72,19 +76,23 @@ test "QEMU profile preserves argument order and symbol paths" {
     for (expected, args) |argument, actual| {
         try testing.expectEqualStrings(argument, actual);
     }
+    var without_rpc = expected;
+    without_rpc[4] = "null";
+    try testing.expectEqualDeep(&without_rpc, try profile.argv(allocator, "unix:/syslog,server=off", "unix:/qmp,server=off", null));
 
     try testing.expectEqual(2, profile.symbols.count());
     try testing.expectEqualStrings("debug/init # test.elf", profile.symbols.get("init.ashex").?);
     try testing.expectEqualStrings("debug/kernel.elf", profile.symbols.get("kernel").?);
 }
 
-test "QEMU profile requires one of each socket placeholder and rejects malformed arguments" {
+test "QEMU profile requires syslog and QMP and rejects duplicate placeholders" {
     const base = "[system]\ndriver=qemu\n[qemu]\nexe=qemu\n";
     const cases = [_]struct { source: []const u8, err: anyerror, line: usize }{
         .{ .source = base ++ "arg=-qmp $QMP\n", .err = error.MissingSyslog, .line = 5 },
         .{ .source = base ++ "arg=-serial $SYSLOG\n", .err = error.MissingQmp, .line = 5 },
         .{ .source = base ++ "arg=$SYSLOG\narg=$SYSLOG\n", .err = error.DuplicateSyslog, .line = 6 },
         .{ .source = base ++ "arg=$QMP $QMP\n", .err = error.DuplicateQmp, .line = 5 },
+        .{ .source = base ++ "arg=$RPC $RPC\n", .err = error.DuplicateRpc, .line = 5 },
         .{ .source = base ++ "arg=\"disk path\n", .err = error.UnclosedQuote, .line = 5 },
         .{ .source = base ++ "arg= # no arguments\n", .err = error.ExpectedArgument, .line = 5 },
     };
@@ -186,6 +194,7 @@ test "hosted profile checks dimensions and rejects QEMU placeholders" {
         .{ .source = base ++ "size=640x400\nsize=320x200\n", .err = error.DuplicateScreenSize },
         .{ .source = base ++ "size=640x400\narg=$QMP\n", .err = error.UnexpectedQmp },
         .{ .source = base ++ "size=640x400\narg=$SYSLOG\n", .err = error.UnexpectedSyslog },
+        .{ .source = base ++ "size=640x400\narg=$RPC\n", .err = error.UnexpectedRpc },
         .{ .source = base ++ "[qemu]\n", .err = error.ConflictingBackendSections },
         .{ .source = "[system]\ndriver=hosted\n[qemu]\nexe=qemu\n", .err = error.MissingBackendSection },
     };
