@@ -8,52 +8,105 @@ const builtin = @import("builtin");
 const Io = std.Io;
 const net = Io.net;
 
-pub const Stream = if (builtin.os.tag == .windows) WindowsStream else NativeStream;
+const Socket = if (builtin.os.tag == .windows)
+    WindowsStream
+else
+    Linux_Stream;
 
-const NativeStream = struct {
-    socket: net.Stream,
+/// A TCP stream owned by a hosted driver.
+pub const Stream = struct {
+    /// Selects blocking writes or nonblocking polling after connection setup.
+    pub const Mode = enum { blocking, nonblocking };
 
-    pub fn connect(io: Io, endpoint: net.IpAddress) !NativeStream {
-        return .{ .socket = try endpoint.connect(io, .{ .mode = .stream, .protocol = .tcp }) };
+    socket: ?Socket,
+    io: Io,
+    mode: Mode,
+
+    /// Connects to the endpoint and configures the socket for the selected mode.
+    pub fn connect(io: Io, endpoint: net.IpAddress, mode: Mode) !Stream {
+        const socket = try Socket.connect(io, endpoint, mode);
+        return .{ .socket = socket, .io = io, .mode = mode };
     }
 
-    pub fn close(self: NativeStream, io: Io) void {
-        self.socket.close(io);
+    /// Returns whether the stream still owns an open socket.
+    pub fn is_open(self: Stream) bool {
+        return self.socket != null;
     }
 
-    pub fn read(self: NativeStream, io: Io, bytes: []u8) !usize {
-        var buffers = [_][]u8{bytes};
-        return self.socket.read(io, &buffers);
+    /// Closes the socket if it is still open.
+    pub fn close(self: *Stream) void {
+        const socket = self.socket orelse return;
+        socket.close(self.io);
+        self.socket = null;
     }
 
-    pub fn write_all(self: NativeStream, io: Io, bytes: []const u8) !void {
-        var writer = self.socket.writer(io, &.{});
-        writer.interface.writeAll(bytes) catch return writer.err.?;
+    /// Reads into a nonempty buffer. Returns zero when no data is available and StreamClosed at EOF.
+    pub fn try_read(self: Stream, bytes: []u8) !usize {
+        std.debug.assert(self.mode == .nonblocking);
+        const socket = self.socket orelse return error.StreamClosed;
+        return socket.try_read(bytes);
     }
 
-    /// Enables the polling API. Linux selects nonblocking behavior per call.
-    pub fn enable_polling(_: NativeStream) !void {}
+    /// Writes available bytes without blocking or raising SIGPIPE.
+    pub fn try_write(self: Stream, bytes: []const u8) !usize {
+        std.debug.assert(self.mode == .nonblocking);
+        return self.write(bytes);
+    }
 
-    /// Reads available bytes. Null indicates no progress and zero indicates EOF.
-    pub fn try_read(self: NativeStream, bytes: []u8) !?usize {
-        const linux = std.os.linux;
-        const result = linux.recvfrom(self.socket.socket.handle, bytes.ptr, bytes.len, linux.MSG.DONTWAIT, null, null);
+    /// Blocks until the entire buffer is sent or the socket fails.
+    pub fn write_all(self: Stream, bytes: []const u8) !void {
+        std.debug.assert(self.mode == .blocking);
+        var remaining = bytes;
+        while (remaining.len != 0) {
+            const count = try self.write(remaining);
+            if (count == 0)
+                return error.SocketWriteFailed;
+            remaining = remaining[count..];
+        }
+    }
+
+    fn write(self: Stream, bytes: []const u8) !usize {
+        const socket = self.socket orelse return error.SocketClosed;
+        return socket.write(bytes, self.mode);
+    }
+};
+
+const Linux_Stream = struct {
+    const linux = std.os.linux;
+
+    stream: net.Stream,
+
+    fn connect(io: Io, endpoint: net.IpAddress, _: Stream.Mode) !Linux_Stream {
+        return .{ .stream = try endpoint.connect(io, .{ .mode = .stream, .protocol = .tcp }) };
+    }
+
+    fn close(self: Linux_Stream, io: Io) void {
+        self.stream.close(io);
+    }
+
+    fn try_read(self: Linux_Stream, bytes: []u8) !usize {
+        const result = linux.recvfrom(self.stream.socket.handle, bytes.ptr, bytes.len, linux.MSG.DONTWAIT, null, null);
         return switch (linux.errno(result)) {
-            .SUCCESS => result,
-            .AGAIN, .INTR => null,
+            .SUCCESS => if (result == 0) error.StreamClosed else result,
+            .AGAIN, .INTR => 0,
             else => error.SocketReadFailed,
         };
     }
 
-    /// Writes available bytes without blocking or raising SIGPIPE.
-    pub fn try_write(self: NativeStream, bytes: []const u8) !usize {
-        const linux = std.os.linux;
-        const result = linux.sendto(self.socket.socket.handle, bytes.ptr, bytes.len, linux.MSG.DONTWAIT | linux.MSG.NOSIGNAL, null, 0);
-        return switch (linux.errno(result)) {
-            .SUCCESS => result,
-            .AGAIN, .INTR => 0,
-            else => error.SocketWriteFailed,
-        };
+    fn write(self: Linux_Stream, bytes: []const u8, mode: Stream.Mode) !usize {
+        const flags: u32 = if (mode == .nonblocking) linux.MSG.NOSIGNAL | linux.MSG.DONTWAIT else linux.MSG.NOSIGNAL;
+        while (true) {
+            const result = linux.sendto(self.stream.socket.handle, bytes.ptr, bytes.len, flags, null, 0);
+            switch (linux.errno(result)) {
+                .SUCCESS => return result,
+                .AGAIN => return 0,
+                .INTR => {
+                    if (mode == .nonblocking)
+                        return 0;
+                },
+                else => return error.SocketWriteFailed,
+            }
+        }
     }
 };
 
@@ -97,7 +150,7 @@ const WindowsStream = struct {
 
     socket: Socket,
 
-    pub fn connect(_: Io, endpoint: net.IpAddress) !WindowsStream {
+    fn connect(_: Io, endpoint: net.IpAddress, mode: Stream.Mode) !WindowsStream {
         var data: WsaData = undefined;
         const startup = api.WSAStartup(0x0202, &data);
         if (startup != 0) {
@@ -129,49 +182,33 @@ const WindowsStream = struct {
                 break :blk api.connect(socket, @ptrCast(&address), @sizeOf(ws.sockaddr.in6));
             },
         };
-        if (result != 0) return socket_error("connect");
+        if (result != 0)
+            return socket_error("connect");
+        if (mode == .nonblocking) {
+            var enabled: c_ulong = 1;
+            if (api.ioctlsocket(socket, fionbio, &enabled) != 0)
+                return socket_error("ioctlsocket");
+        }
         return .{ .socket = socket };
     }
 
-    pub fn close(self: WindowsStream, _: Io) void {
+    fn close(self: WindowsStream, _: Io) void {
         _ = api.closesocket(self.socket);
         _ = api.WSACleanup();
     }
 
-    pub fn read(self: WindowsStream, _: Io, bytes: []u8) !usize {
-        const len = api.recv(self.socket, bytes.ptr, @intCast(bytes.len), 0);
-        if (len < 0) return socket_error("recv");
-        return @intCast(len);
-    }
-
-    pub fn write_all(self: WindowsStream, _: Io, bytes: []const u8) !void {
-        var remaining = bytes;
-        while (remaining.len != 0) {
-            const len = api.send(self.socket, remaining.ptr, @intCast(remaining.len), 0);
-            if (len <= 0) return socket_error("send");
-            remaining = remaining[@intCast(len)..];
-        }
-    }
-
-    /// Switches a serial socket to nonblocking mode after connecting.
-    pub fn enable_polling(self: WindowsStream) !void {
-        var enabled: c_ulong = 1;
-        if (api.ioctlsocket(self.socket, fionbio, &enabled) != 0)
-            return socket_error("ioctlsocket");
-    }
-
-    /// Reads available bytes. Null indicates no progress and zero indicates EOF.
-    pub fn try_read(self: WindowsStream, bytes: []u8) !?usize {
+    fn try_read(self: WindowsStream, bytes: []u8) !usize {
         const len = api.recv(self.socket, bytes.ptr, @intCast(@min(bytes.len, std.math.maxInt(c_int))), 0);
-        if (len >= 0)
+        if (len > 0)
             return @intCast(len);
+        if (len == 0)
+            return error.StreamClosed;
         if (api.WSAGetLastError() == wsa_would_block)
-            return null;
+            return 0;
         return socket_error("recv");
     }
 
-    /// Writes available bytes and returns zero when the socket would block.
-    pub fn try_write(self: WindowsStream, bytes: []const u8) !usize {
+    fn write(self: WindowsStream, bytes: []const u8, _: Stream.Mode) !usize {
         const len = api.send(self.socket, bytes.ptr, @intCast(@min(bytes.len, std.math.maxInt(c_int))), 0);
         if (len > 0)
             return @intCast(len);
