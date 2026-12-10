@@ -79,10 +79,10 @@ pub const Config = struct {
                 return error.ConflictingHostedSerialDevice;
         }
         const size = self.driver.hosted.size.?;
-        const input = try std.fmt.allocPrint(allocator, "input:tcp:{f}", .{input_endpoint});
+        const input = try std.fmt.allocPrint(allocator, "input;tcp;{f}", .{Tcp_Endpoint{ .address = input_endpoint }});
         errdefer allocator.free(input);
-        const video = try std.fmt.allocPrint(allocator, "video:tcp:{d}:{d}:{f}", .{
-            size.width, size.height, video_endpoint,
+        const video = try std.fmt.allocPrint(allocator, "video;tcp;{d};{d};{f}", .{
+            size.width, size.height, Tcp_Endpoint{ .address = video_endpoint },
         });
         errdefer allocator.free(video);
         result[device_start..][0..2].* = .{ input, video };
@@ -91,6 +91,18 @@ pub const Config = struct {
             result[device_start + 3] = try std.fmt.allocPrint(allocator, "serial;tcp;127.0.0.1;{d}", .{port});
         }
         return result;
+    }
+};
+
+const Tcp_Endpoint = struct {
+    address: std.Io.net.IpAddress,
+
+    /// Formats a numeric address and port as separate hosted arguments.
+    pub fn format(endpoint: Tcp_Endpoint, writer: *std.Io.Writer) std.Io.Writer.Error!void {
+        switch (endpoint.address) {
+            .ip4 => |ip| try writer.print("{d}.{d}.{d}.{d};{d}", .{ ip.bytes[0], ip.bytes[1], ip.bytes[2], ip.bytes[3], ip.port }),
+            .ip6 => |ip| try writer.print("{f};{d}", .{ std.Io.net.Ip6Address.Unresolved{ .bytes = ip.bytes, .interface_name = null }, ip.port }),
+        }
     }
 };
 

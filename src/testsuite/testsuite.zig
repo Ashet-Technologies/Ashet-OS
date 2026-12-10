@@ -196,26 +196,27 @@ fn run_backend(
         const socket = backend.take_serial() orelse break :blk null;
         break :blk .{ .io = io, .allocator = init.gpa, .connection = .{ .socket = socket } };
     } else null;
-    var machine: runner.Runner(Backend) = .{
-        .backend = &backend,
-        .allocator = init.gpa,
-        .timeouts = options.timeouts,
-        .output = .{ .io = io, .dir = dir },
-        .script_dir = std.fs.path.dirname(options.script) orelse ".",
-        .lua_vm = .{ .client = client },
-    };
-    defer machine.lua_vm.deinit();
-    machine.run(statements, boot_deadline) catch |err| {
-        if (err != error.Reported) {
-            report(options.script, machine.location, err, machine.lua_vm.error_detail() orelse backend.error_detail, machine.console_pattern);
-            if (Backend == hosted.Hosted) {
-                print_log_tail(io, dir, "console.log");
+    {
+        var machine: runner.Runner(Backend) = .{
+            .backend = &backend,
+            .allocator = init.gpa,
+            .timeouts = options.timeouts,
+            .output = .{ .io = io, .dir = dir },
+            .script_dir = std.fs.path.dirname(options.script) orelse ".",
+            .lua_vm = .{ .client = client },
+        };
+        defer machine.lua_vm.deinit();
+        machine.run(statements, boot_deadline) catch |err| {
+            if (err != error.Reported) {
+                report(options.script, machine.location, err, machine.lua_vm.error_detail() orelse backend.error_detail, machine.console_pattern);
+                if (Backend == hosted.Hosted) {
+                    print_log_tail(io, dir, "console.log");
+                }
             }
-        }
-        return error.Reported;
-    };
+            return error.Reported;
+        };
+    }
 
-    machine.lua_vm.deinit();
     backend.finish() catch |err| {
         report(options.script, null, err, backend.error_detail, null);
         if (Backend == hosted.Hosted) {

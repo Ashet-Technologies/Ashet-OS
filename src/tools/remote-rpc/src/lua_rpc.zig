@@ -52,21 +52,21 @@ pub const Session = struct {
         return lua.lua_pcallk(state, 1, 0, 0, 0, null);
     }
 
-    /// Attempts cancellation before closing the VM and releasing the pending map.
-    pub fn deinit(session: *Session, state: State) void {
+    /// Attempts cancellation within the cleanup budget before closing the VM.
+    pub fn deinit(session: *Session, state: State, cleanup_ms: i64) void {
         const client = session.client;
         if (session.transport_error == null) {
+            const previous_deadline = client.deadline_ms;
+            const deadline = std.Io.Clock.awake.now(client.io).toMilliseconds() +| cleanup_ms;
+            client.deadline_ms = @min(previous_deadline orelse deadline, deadline);
             const timeout = client.progress_timeout_ms;
             client.progress_timeout_ms = @min(timeout, 250);
-            const start = std.Io.Clock.awake.now(client.io);
             var ids = session.pending.keyIterator();
             while (ids.next()) |id| {
-                const now = std.Io.Clock.awake.now(client.io);
-                if (start.durationTo(now).toMilliseconds() >= 1000)
-                    break;
                 _ = client.cancel(id.*) catch break;
             }
             client.progress_timeout_ms = timeout;
+            client.deadline_ms = previous_deadline;
         }
 
         // Closing the VM runs the userdata finalizers while the client allocator is live.
@@ -301,7 +301,7 @@ fn Call_Binding(comptime Call: type) type {
 
             const request = read_request(Call, invocation.allocator, state);
             try session.require_connection();
-            const result = session.client.call_literal(Call, request) catch |err| switch (err) {
+            const result = session.client.call(Call, request) catch |err| switch (err) {
                 error.RequestTooLarge => return err,
                 else => return session.transport_failed(err),
             };
@@ -344,7 +344,7 @@ fn ARC_Binding(comptime ARC: type) type {
                 lua.luaL_unref(state, lua.LUA_REGISTRYINDEX, reference);
                 return err;
             };
-            const result = session.client.schedule_literal(ARC, request) catch |err| {
+            const result = session.client.schedule(ARC, request) catch |err| {
                 lua.luaL_unref(state, lua.LUA_REGISTRYINDEX, reference);
                 return switch (err) {
                     error.RequestTooLarge => err,
@@ -389,12 +389,12 @@ fn ARC_Binding(comptime ARC: type) type {
     };
 }
 
-fn read_request(comptime Codec: type, allocator: std.mem.Allocator, state: State) Codec.Literal_Request {
-    var request: Codec.Literal_Request = undefined;
-    const types = @typeInfo(Codec.Lua_Arguments).@"struct".field_types;
+fn read_request(comptime Codec: type, allocator: std.mem.Allocator, state: State) Codec.Request {
+    var request: Codec.Request = undefined;
+    const types = Codec.argument_types;
     check_arg_count(state, Codec.lua_path, types.len);
-    inline for (comptime std.meta.fieldNames(Codec.Literal_Request), types, Codec.lua_nullable, 1..) |name, T, nullable, index| {
-        const Field = @FieldType(Codec.Literal_Request, name);
+    inline for (comptime std.meta.fieldNames(Codec.Request), types, Codec.lua_nullable, 1..) |name, T, nullable, index| {
+        const Field = @FieldType(Codec.Request, name);
         @field(request, name) = if (Field == rpc.wire.Byte_String)
             value.read_byte_string(state, index) catch |err| raise_argument(state, Codec.lua_path, index, err)
         else if (comptime rpc.wire.is_inline_slice(Field))

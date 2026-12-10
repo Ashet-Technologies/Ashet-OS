@@ -24,7 +24,11 @@ pub fn build(b: *std.Build) void {
             },
         }),
     });
-    b.installArtifact(generator);
+    const wire_tests = b.addTest(.{ .root_module = b.createModule(.{
+        .root_source_file = b.path("src/wire.zig"),
+        .target = b.graph.host,
+    }) });
+    b.step("test", "Run RPC wire tests").dependOn(&b.addRunArtifact(wire_tests).step);
 
     const generate = b.addRunArtifact(generator);
     generate.addFileArg(abi_json_path);

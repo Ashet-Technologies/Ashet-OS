@@ -65,10 +65,7 @@ pub const VM = struct {
     pub fn deinit(vm: *VM) void {
         if (vm.state) |state| {
             if (vm.session) |*session| {
-                const client = session.client;
-                const cleanup_deadline = vm.now() +| 250;
-                client.deadline_ms = @min(client.deadline_ms orelse cleanup_deadline, cleanup_deadline);
-                session.deinit(state);
+                session.deinit(state, 250);
             } else {
                 lua.lua_close(state);
             }

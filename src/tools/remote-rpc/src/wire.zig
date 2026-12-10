@@ -110,6 +110,25 @@ pub const Header = union(Kind) {
 
 pub const Frame = struct { header: Header, payload: []const u8 };
 
+/// Holds a bounded downstream frame, including its header and CRC.
+pub const Request_Frame = struct {
+    buffer: [max_request_size]u8 = undefined,
+
+    /// Returns storage for encoding the request payload directly in the frame.
+    pub fn payload(frame: *Request_Frame) []u8 {
+        return frame.buffer[Header.size..][0..downstream_limit];
+    }
+
+    /// Seals an encoded payload with its header and CRC.
+    pub fn seal(frame: *Request_Frame, header: Header, payload_len: usize) []const u8 {
+        std.debug.assert(payload_len <= downstream_limit);
+        frame.buffer[0..Header.size].* = header.encode(@intCast(payload_len));
+        const end = Header.size + payload_len;
+        std.mem.writeInt(u32, frame.buffer[end..][0..4], CRC.hash(frame.buffer[0..end]), .little);
+        return frame.buffer[0 .. end + 4];
+    }
+};
+
 /// A receiver for frames that carry only byte-aligned data.
 pub const Receiver = Aligned_Receiver(1);
 
@@ -119,6 +138,7 @@ pub fn Aligned_Receiver(comptime alignment: usize) type {
         buffer: [max_request_size]u8 align(alignment) = undefined,
         len: usize = 0,
         expected: usize = 0,
+        header: Header = undefined,
 
         /// Discards the partial frame and resumes scanning for the magic bytes.
         pub fn reset(self: *@This()) void {
@@ -126,26 +146,32 @@ pub fn Aligned_Receiver(comptime alignment: usize) type {
             self.expected = 0;
         }
 
-        /// Reads can be batched until the next point where framing needs a decision.
-        pub fn next_read_length(self: *const @This()) usize {
-            if (self.len < magic.len)
-                return 1;
-            if (self.len < Header.size)
-                return Header.size - self.len;
-            return self.expected - self.len;
+        /// Returns the next writable frame bytes up to the next parsing decision.
+        pub fn read_buffer(self: *@This()) []u8 {
+            const end = if (self.len < magic.len)
+                self.len + 1
+            else if (self.len < Header.size)
+                Header.size
+            else
+                self.expected;
+            return self.buffer[self.len..end];
         }
 
-        /// Feeds one byte and returns a frame backed by the receiver buffer when its CRC passes.
-        pub fn push(self: *@This(), byte: u8) ?Frame {
-            if (self.len < magic.len and byte != magic[self.len]) {
-                self.reset();
-                if (byte != magic[0])
+        /// Commits a read and returns a verified frame backed by the receive buffer.
+        pub fn received(self: *@This(), count: usize) ?Frame {
+            std.debug.assert(count <= self.read_buffer().len);
+            if (count == 0)
+                return null;
+            if (self.len < magic.len) {
+                const byte = self.buffer[self.len];
+                if (byte != magic[self.len]) {
+                    self.len = @intFromBool(byte == magic[0]);
                     return null;
+                }
             }
-            self.buffer[self.len] = byte;
-            self.len += 1;
+            self.len += count;
 
-            if (self.len == Header.size) {
+            if (self.len == Header.size and self.expected == 0) {
                 const header, const payload_len = Header.decode(self.buffer[0..Header.size]) catch {
                     self.reset();
                     return null;
@@ -154,6 +180,7 @@ pub fn Aligned_Receiver(comptime alignment: usize) type {
                     self.reset();
                     return null;
                 }
+                self.header = header;
                 self.expected = Header.size + payload_len + 4;
             }
 
@@ -164,8 +191,7 @@ pub fn Aligned_Receiver(comptime alignment: usize) type {
             const checksum = std.mem.readInt(u32, self.buffer[end..][0..4], .little);
             if (CRC.hash(self.buffer[0..end]) != checksum)
                 return null;
-            const header, _ = Header.decode(self.buffer[0..Header.size]) catch unreachable;
-            return .{ .header = header, .payload = self.buffer[Header.size..end] };
+            return .{ .header = self.header, .payload = self.buffer[Header.size..end] };
         }
     };
 }
@@ -175,65 +201,10 @@ pub const Slice = extern struct { address: u32, count: u32 };
 const Slice_Kind = enum(u8) { reference = 0, literal = 1 };
 
 /// An input byte string carried by reference or inline in the request payload.
-pub const Byte_String = union(Slice_Kind) {
-    reference: Slice,
-    literal: []const u8,
-
-    fn encode(value: Byte_String, writer: *std.Io.Writer) std.Io.Writer.Error!void {
-        try writer.writeByte(@backingInt(value));
-        switch (value) {
-            .reference => |slice| try put(writer, slice),
-            .literal => |literal| {
-                const len = std.math.cast(u32, literal.len) orelse return error.WriteFailed;
-                try writer.writeInt(u32, len, .little);
-                try writer.writeAll(literal);
-            },
-        }
-    }
-
-    fn decode(reader: *std.Io.Reader) !Byte_String {
-        const tag = std.enums.fromInt(Slice_Kind, try reader.takeByte()) orelse return error.BadPayload;
-        return switch (tag) {
-            .reference => .{ .reference = try get(reader, Slice) },
-            .literal => blk: {
-                const len = try reader.takeInt(u32, .little);
-                break :blk .{ .literal = try reader.take(len) };
-            },
-        };
-    }
-
-    /// Returns the target data, borrowing the frame for inline bytes.
-    pub fn bytes(value: Byte_String) error{BadPayload}![]const u8 {
-        return switch (value) {
-            .reference => |slice| to_abi([]const u8, slice),
-            .literal => |data| data,
-        };
-    }
-
-    /// Returns the number of bytes an ARC must keep past the request frame.
-    pub fn literal_len(value: Byte_String) usize {
-        return switch (value) {
-            .reference => 0,
-            .literal => |data| data.len,
-        };
-    }
-
-    /// Copies inline data into ARC-owned storage and advances the available tail.
-    pub fn retain(value: Byte_String, tail: *[]u8) error{BadPayload}![]const u8 {
-        switch (value) {
-            .reference => return value.bytes(),
-            .literal => |data| {
-                const owned = tail.*[0..data.len];
-                @memcpy(owned, data);
-                tail.* = tail.*[data.len..];
-                return owned;
-            },
-        }
-    }
-};
+pub const Byte_String = Inline_Slice([]const u8, false);
 
 /// A top-level immutable syscall slice carried by reference or inline as ABI elements.
-pub fn Inline_Slice(comptime Argument: type) type {
+pub fn Inline_Slice(comptime Argument: type, comptime encode_elements: bool) type {
     const Slice_Type = if (@typeInfo(Argument) == .optional) std.meta.Child(Argument) else Argument;
     const pointer = @typeInfo(Slice_Type).pointer;
     const Element = pointer.child;
@@ -256,8 +227,12 @@ pub fn Inline_Slice(comptime Argument: type) type {
                     const count = std.math.cast(u32, items.len) orelse return error.WriteFailed;
                     try output.writeInt(u32, count, .little);
                     try output.splatByteAll(0, inline_padding(frame_offset + 1 + @sizeOf(u32), alignment));
-                    for (items) |item| {
-                        try put(output, item);
+                    if (!encode_elements) {
+                        try output.writeAll(items);
+                    } else {
+                        for (items) |item| {
+                            try put(output, item);
+                        }
                     }
                 },
             }
@@ -277,7 +252,7 @@ pub fn Inline_Slice(comptime Argument: type) type {
             if (!std.mem.isAligned(@intFromPtr(bytes.ptr), alignment))
                 return error.BadPayload;
 
-            if (@sizeOf(Element) != 0) {
+            if (Element != u8 and @sizeOf(Element) != 0) {
                 var elements: std.Io.Reader = .fixed(bytes);
                 for (0..count) |_| {
                     _ = try get(&elements, Element);
@@ -287,6 +262,27 @@ pub fn Inline_Slice(comptime Argument: type) type {
             }
             const items: [*]align(1) const Element = @ptrCast(bytes.ptr);
             return .{ .literal = items[0..count] };
+        }
+
+        /// Counts the inline bytes to retain for an ARC byte string.
+        pub fn literal_len(value: Value) usize {
+            return switch (value) {
+                .reference => 0,
+                .literal => |data| data.len,
+            };
+        }
+
+        /// Copies an inline byte string into ARC-owned storage.
+        pub fn retain(value: Value, tail: *[]u8) error{BadPayload}!Argument {
+            switch (value) {
+                .reference => return value.resolve(),
+                .literal => |data| {
+                    const owned = tail.*[0..data.len];
+                    @memcpy(owned, data);
+                    tail.* = tail.*[data.len..];
+                    return owned;
+                },
+            }
         }
 
         /// Resolves the slice, borrowing the validated frame storage for an inline value.
@@ -439,8 +435,6 @@ pub fn from_abi(value: anytype) Wire_Type(@TypeOf(value)) {
 /// Untagged unions carry their native representation.
 pub fn put(writer: *std.Io.Writer, value: anytype) std.Io.Writer.Error!void {
     const T = @TypeOf(value);
-    if (T == Byte_String)
-        return value.encode(writer);
 
     switch (@typeInfo(T)) {
         .void => {},
@@ -469,9 +463,6 @@ pub fn put(writer: *std.Io.Writer, value: anytype) std.Io.Writer.Error!void {
 
 /// Reads one value using its ABI representation.
 pub fn get(reader: *std.Io.Reader, comptime T: type) !T {
-    if (T == Byte_String)
-        return Byte_String.decode(reader);
-
     return switch (@typeInfo(T)) {
         .void => {},
         .bool => switch (try reader.takeByte()) {
@@ -516,37 +507,24 @@ comptime {
     }
 }
 
-const Request_Writer = struct {
-    interface: std.Io.Writer = .{ .vtable = &.{ .drain = drain }, .buffer = &.{} },
-    output: *std.Io.Writer,
-    frame_offset: usize = Header.size,
-
-    fn drain(interface: *std.Io.Writer, data: []const []const u8, splat: usize) std.Io.Writer.Error!usize {
-        const request: *Request_Writer = @fieldParentPtr("interface", interface);
-        const written = try request.output.writeSplat(data, splat);
-        request.frame_offset += written;
-        return written;
-    }
-};
-
-/// Writes fields in declaration order, aligning inline slices relative to the frame start.
-pub fn put_fields(writer: *std.Io.Writer, value: anytype) std.Io.Writer.Error!void {
-    const fields = @typeInfo(@TypeOf(value)).@"struct";
-    const tracks_offset = comptime blk: {
-        for (fields.field_types) |T| {
-            if (is_inline_slice(T))
-                break :blk true;
-        }
-        break :blk false;
-    };
-    var request: Request_Writer = .{ .output = writer };
-    const output = if (tracks_offset) &request.interface else writer;
+/// Encodes a request into the frame payload, aligning inline slices from the frame start.
+pub fn encode_request(payload: []u8, request: anytype) std.Io.Writer.Error!usize {
+    var writer: std.Io.Writer = .fixed(payload);
+    const fields = @typeInfo(@TypeOf(request)).@"struct";
     inline for (fields.field_names, fields.field_types) |field, T| {
         if (comptime is_inline_slice(T)) {
-            try @field(value, field).encode(output, request.frame_offset);
+            try @field(request, field).encode(&writer, Header.size + writer.buffered().len);
         } else {
-            try put(output, @field(value, field));
+            try put(&writer, @field(request, field));
         }
+    }
+    return writer.buffered().len;
+}
+
+/// Writes response fields in declaration order.
+pub fn put_fields(writer: *std.Io.Writer, value: anytype) std.Io.Writer.Error!void {
+    inline for (comptime std.meta.fieldNames(@TypeOf(value))) |field| {
+        try put(writer, @field(value, field));
     }
 }
 
@@ -577,15 +555,14 @@ pub fn decode_value(payload: []const u8, comptime T: type) !T {
 
 test "byte string tags preserve binary data and ARC lifetime" {
     var payload: [17]u8 = undefined;
-    var writer: std.Io.Writer = .fixed(&payload);
     const request: struct { path: Byte_String, data: Byte_String } = .{
         .path = .{ .reference = .{ .address = 0x1234, .count = 5 } },
         .data = .{ .literal = "a\x00b" },
     };
-    try put_fields(&writer, request);
-    try std.testing.expectEqualSlices(u8, &.{ 0, 0x34, 0x12, 0, 0, 5, 0, 0, 0, 1, 3, 0, 0, 0, 'a', 0, 'b' }, writer.buffered());
+    const len = try encode_request(&payload, request);
+    try std.testing.expectEqualSlices(u8, &.{ 0, 0x34, 0x12, 0, 0, 5, 0, 0, 0, 1, 3, 0, 0, 0, 'a', 0, 'b' }, payload[0..len]);
 
-    const decoded = try decode_fields(writer.buffered(), @TypeOf(request));
+    const decoded = try decode_fields(payload[0..len], @TypeOf(request));
     try std.testing.expectEqual(request.path.reference, decoded.path.reference);
     const Storage = ARC_Storage(u32);
     const storage = try Storage.create(std.testing.allocator, decoded.data.literal_len());
@@ -595,25 +572,23 @@ test "byte string tags preserve binary data and ARC lifetime" {
     @memset(&payload, 0);
     try std.testing.expectEqualStrings("a\x00b", data);
 
-    try std.testing.expectError(error.BadPayload, decode_value(&.{2}, Byte_String));
-    try std.testing.expectError(error.EndOfStream, decode_value(&.{ 1, 2, 0, 0, 0, 'a' }, Byte_String));
+    try std.testing.expectError(error.BadPayload, decode_fields(&.{2}, struct { data: Byte_String }));
+    try std.testing.expectError(error.EndOfStream, decode_fields(&.{ 1, 2, 0, 0, 0, 'a' }, struct { data: Byte_String }));
 }
 
 test "typed inline slices borrow aligned frame bytes" {
     const Request = struct {
         prefix: u8,
-        first: Inline_Slice([]align(8) const u32),
-        second: Inline_Slice(?[]align(8) const u64),
+        first: Inline_Slice([]align(8) const u32, true),
+        second: Inline_Slice(?[]align(8) const u64, true),
     };
     var buffer: [64]u8 = undefined;
-    var writer: std.Io.Writer = .fixed(&buffer);
-    try writer.writeByte(0xff);
-    try put_fields(&writer, Request{
+    const len = try encode_request(&buffer, Request{
         .prefix = 0xa5,
         .first = .{ .literal = &.{ 0x11223344, 0x55667788 } },
         .second = .{ .literal = &.{0x9988776655443322} },
     });
-    const payload = writer.buffered()[1..];
+    const payload = buffer[0..len];
     try std.testing.expectEqualSlices(u8, &.{
         0xa5, 1,    2,    0,    0,    0,    0,
         0x44, 0x33, 0x22, 0x11, 0x88, 0x77, 0x66,
@@ -649,19 +624,12 @@ test "receiver discards corrupt and oversized packets and accepts a fragmented 8
     const call: Header = .{ .call = .{ .id = 42, .syscall = @backingInt(Memory_Call.write) } };
     var receiver: Receiver = .{};
     const oversized = call.encode(downstream_limit + 1);
-    for (oversized) |byte| {
-        try std.testing.expect(receiver.push(byte) == null);
-    }
+    try std.testing.expect(feed(&receiver, &oversized) == null);
 
     const small_header = call.encode(1);
-    for (small_header) |byte| {
-        try std.testing.expect(receiver.push(byte) == null);
-    }
-    try std.testing.expect(receiver.push(0x55) == null);
+    try std.testing.expect(feed(&receiver, &small_header) == null);
     // An all-zero trailer is invalid for this header and payload.
-    for (0..4) |_| {
-        try std.testing.expect(receiver.push(0) == null);
-    }
+    try std.testing.expect(feed(&receiver, &.{ 0x55, 0, 0, 0, 0 }) == null);
 
     const header = call.encode(downstream_limit);
     const payload: [downstream_limit]u8 = @splat(0xB6);
@@ -670,26 +638,34 @@ test "receiver discards corrupt and oversized packets and accepts a fragmented 8
     crc.update(&payload);
     var trailer: [4]u8 = undefined;
     std.mem.writeInt(u32, &trailer, crc.final(), .little);
-    try std.testing.expect(receiver.push('A') == null);
-    for (header[0..magic.len]) |byte| {
-        try std.testing.expectEqual(@as(usize, 1), receiver.next_read_length());
-        try std.testing.expect(receiver.push(byte) == null);
+    try std.testing.expect(feed(&receiver, "A") == null);
+    try std.testing.expect(feed(&receiver, header[0..magic.len]) == null);
+    try std.testing.expectEqual(Header.size - magic.len, receiver.read_buffer().len);
+    try std.testing.expect(feed(&receiver, header[magic.len..]) == null);
+    try std.testing.expectEqual(@as(usize, downstream_limit + 4), receiver.read_buffer().len);
+    for (0..downstream_limit / 512) |index| {
+        try std.testing.expect(feed(&receiver, payload[index * 512 ..][0..512]) == null);
     }
-    try std.testing.expectEqual(Header.size - magic.len, receiver.next_read_length());
-    for (header[magic.len..]) |byte| {
-        try std.testing.expect(receiver.push(byte) == null);
-    }
-    try std.testing.expectEqual(@as(usize, downstream_limit + 4), receiver.next_read_length());
-    for (payload) |byte| {
-        try std.testing.expect(receiver.push(byte) == null);
-    }
-    for (trailer[0..3]) |byte| {
-        try std.testing.expect(receiver.push(byte) == null);
-    }
-    const frame = receiver.push(trailer[3]) orelse return error.MissingFrame;
+    try std.testing.expect(feed(&receiver, trailer[0..3]) == null);
+    const frame = feed(&receiver, trailer[3..]) orelse return error.MissingFrame;
     try std.testing.expectEqual(@as(u32, 42), frame.header.call.id);
     try std.testing.expectEqualSlices(u8, &payload, frame.payload);
-    try std.testing.expectEqual(@as(usize, 1), receiver.next_read_length());
+    try std.testing.expectEqual(@as(usize, 1), receiver.read_buffer().len);
+}
+
+fn feed(receiver: *Receiver, input: []const u8) ?Frame {
+    var remaining = input;
+    while (remaining.len != 0) {
+        const window = receiver.read_buffer();
+        const count = @min(window.len, remaining.len);
+        @memcpy(window[0..count], remaining[0..count]);
+        remaining = remaining[count..];
+        if (receiver.received(count)) |frame| {
+            std.debug.assert(remaining.len == 0);
+            return frame;
+        }
+    }
+    return null;
 }
 
 test "responses carry status independently of the syscall header and accept u32 lengths" {

@@ -17,7 +17,7 @@ pub const Mode = union(enum) {
 pub fn run(client: *rpc.Client, mode: Mode) !u8 {
     const state = lua.luaL_newstate() orelse return error.OutOfMemory;
     var session: bindings.Session = .{ .client = client };
-    defer session.deinit(state);
+    defer session.deinit(state, 1000);
 
     if (session.install(state) != lua.LUA_OK) {
         try report(state, client.io);

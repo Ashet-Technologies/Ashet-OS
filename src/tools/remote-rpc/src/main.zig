@@ -107,11 +107,11 @@ fn smoke(client: *rpc.Client) !void {
     _ = try checked(Call.clock_monotonic.Response, try client.call(Call.clock_monotonic, .{}));
     const find_filesystem = Call.fs_find_filesystem;
     const filesystem_name = "SYS";
-    const filesystem = try checked(find_filesystem.Response, try client.call_literal(find_filesystem, .{ .name = .{ .literal = filesystem_name } }));
+    const filesystem = try checked(find_filesystem.Response, try client.call(find_filesystem, .{ .name = .{ .literal = filesystem_name } }));
     if (filesystem != .system)
         return error.SystemFilesystemNotFound;
 
-    const invalid_filesystem = try checked(find_filesystem.Response, try client.call_literal(find_filesystem, .{ .name = .{ .literal = "SYS:" } }));
+    const invalid_filesystem = try checked(find_filesystem.Response, try client.call(find_filesystem, .{ .name = .{ .literal = "SYS:" } }));
     if (invalid_filesystem != .invalid)
         return error.InvalidFilesystemNameAccepted;
 
@@ -146,7 +146,7 @@ fn smoke(client: *rpc.Client) !void {
     }
     @memcpy(pattern[0..filesystem_name.len], filesystem_name);
     try check_status(try client.write(ptr, &pattern), .success);
-    const referenced_filesystem = try checked(find_filesystem.Response, try client.call(find_filesystem, .{ .name = .{ .address = ptr, .count = filesystem_name.len } }));
+    const referenced_filesystem = try checked(find_filesystem.Response, try client.call(find_filesystem, .{ .name = .{ .reference = .{ .address = ptr, .count = filesystem_name.len } } }));
     if (referenced_filesystem != filesystem)
         return error.SystemFilesystemNotFound;
 

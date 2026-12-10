@@ -103,25 +103,12 @@ pub const Client = struct {
         client.connection.close(client.io);
     }
 
-    /// Invokes a syscall using its generated request and response types.
+    /// Invokes a syscall with a request carrying inline values or guest addresses.
     pub fn call(client: *Client, comptime Call: type, args: Call.Request) !Result(Call.Response) {
-        return client.call_request(Call, args, false);
-    }
-
-    /// Invokes a syscall with a request that can contain inline immutable slices.
-    pub fn call_literal(client: *Client, comptime Call: type, args: Call.Literal_Request) !Result(Call.Response) {
-        return client.call_request(Call, args, true);
-    }
-
-    fn call_request(client: *Client, comptime Call: type, args: anytype, comptime use_literals: bool) !Result(Call.Response) {
-        var request: [wire.downstream_limit]u8 = undefined;
-        var writer: std.Io.Writer = .fixed(&request);
-        const encode = if (use_literals) Call.encode_literal else Call.encode;
-        encode(&writer, args) catch |err|
-            return if (use_literals and err == error.WriteFailed) error.RequestTooLarge else err;
+        const id = try client.send_call(Call.id, args);
         var response: std.Io.Writer.Allocating = .init(client.allocator);
         defer response.deinit();
-        const status = try client.call_raw(Call.id, writer.buffered(), &response.writer);
+        const status = try client.read_return(id, &response.writer, null);
         return if (status == .success)
             .{ .ok = try Call.decode(response.written()) }
         else
@@ -137,22 +124,8 @@ pub const Client = struct {
 
     /// Schedules a typed ARC and returns its request ID on acknowledgement.
     pub fn schedule(client: *Client, comptime ARC: type, inputs: ARC.Request) !Result(u32) {
-        return client.schedule_request(ARC, inputs, false);
-    }
-
-    /// Schedules an ARC with a request that can contain inline byte strings.
-    pub fn schedule_literal(client: *Client, comptime ARC: type, inputs: ARC.Literal_Request) !Result(u32) {
-        return client.schedule_request(ARC, inputs, true);
-    }
-
-    fn schedule_request(client: *Client, comptime ARC: type, inputs: anytype, comptime use_literals: bool) !Result(u32) {
-        var request: [wire.downstream_limit]u8 = undefined;
-        var writer: std.Io.Writer = .fixed(&request);
-        const encode = if (use_literals) ARC.encode_literal else ARC.encode;
-        encode(&writer, inputs) catch |err|
-            return if (use_literals and err == error.WriteFailed) error.RequestTooLarge else err;
         const id = client.new_id();
-        try client.send(.{ .schedule = .{ .id = id, .arc_type = ARC.id } }, writer.buffered());
+        try client.send_request(.{ .schedule = .{ .id = id, .arc_type = ARC.id } }, inputs);
         var sink: std.Io.Writer = .fixed(&.{});
         const status = try client.read_return(id, &sink, 0);
         return if (status == .success) .{ .ok = id } else .{ .status = status };
@@ -185,10 +158,10 @@ pub const Client = struct {
 
     /// Allocates aligned memory in the target process and returns its address.
     pub fn alloc(client: *Client, size: u32, alignment: u32) !Result(u32) {
-        const request = pair(size, alignment);
+        const id = try client.send_call(@backingInt(wire.Memory_Call.alloc), .{ .size = size, .alignment = alignment });
         var bytes: [4]u8 = undefined;
         var sink: std.Io.Writer = .fixed(&bytes);
-        const status = try client.call_raw(@backingInt(wire.Memory_Call.alloc), &request, &sink);
+        const status = try client.read_return(id, &sink, null);
         if (status != .success)
             return .{ .status = status };
         return .{ .ok = try wire.decode_value(sink.buffered(), u32) };
@@ -196,25 +169,27 @@ pub const Client = struct {
 
     /// Frees a target allocation made by alloc.
     pub fn free(client: *Client, address: u32) !wire.Status {
-        var request: [4]u8 = undefined;
-        std.mem.writeInt(u32, &request, address, .little);
+        const id = try client.send_call(@backingInt(wire.Memory_Call.free), .{ .address = address });
         var sink: std.Io.Writer = .fixed(&.{});
-        return client.call_raw(@backingInt(wire.Memory_Call.free), &request, &sink);
+        return client.read_return(id, &sink, 0);
     }
 
     /// Writes target memory in requests that fit the downstream payload limit.
     pub fn write(client: *Client, address: u32, bytes: []const u8) !wire.Status {
         if (@as(u64, address) + bytes.len > @as(u64, 1) << 32)
             return error.AddressOverflow;
-        var payload: [wire.downstream_limit]u8 = undefined;
+        var frame: wire.Request_Frame = .{};
+        const payload = frame.payload();
         var remaining = bytes;
         var offset: usize = 0;
         while (remaining.len != 0) {
             const len: usize = @min(remaining.len, payload.len - 4);
             std.mem.writeInt(u32, payload[0..4], address + @as(u32, @intCast(offset)), .little);
             @memcpy(payload[4..][0..len], remaining[0..len]);
+            const id = client.new_id();
+            try client.write_frame(frame.seal(.{ .call = .{ .id = id, .syscall = @backingInt(wire.Memory_Call.write) } }, 4 + len));
             var sink: std.Io.Writer = .fixed(&.{});
-            const status = try client.call_raw(@backingInt(wire.Memory_Call.write), payload[0 .. 4 + len], &sink);
+            const status = try client.read_return(id, &sink, 0);
             if (status != .success)
                 return status;
             remaining = remaining[len..];
@@ -225,9 +200,7 @@ pub const Client = struct {
 
     /// Streams a target address range to the writer and verifies the frame CRC.
     pub fn read(client: *Client, address: u32, count: u32, sink: *std.Io.Writer) !wire.Status {
-        const request = pair(address, count);
-        const id = client.new_id();
-        try client.send(.{ .call = .{ .id = id, .syscall = @backingInt(wire.Memory_Call.read) } }, &request);
+        const id = try client.send_call(@backingInt(wire.Memory_Call.read), .{ .address = address, .count = count });
         return client.read_return(id, sink, count);
     }
 
@@ -243,23 +216,25 @@ pub const Client = struct {
     fn send(client: *Client, header: wire.Header, payload: []const u8) !void {
         if (payload.len > wire.downstream_limit)
             return error.PayloadTooLarge;
-        const bytes = header.encode(@intCast(payload.len));
-        try client.send_chunk(&bytes);
-        try client.send_chunk(payload);
-
-        var checksum = wire.CRC.init();
-        checksum.update(&bytes);
-        checksum.update(payload);
-        var trailer: [4]u8 = undefined;
-        std.mem.writeInt(u32, &trailer, checksum.final(), .little);
-        try client.send_chunk(&trailer);
+        var frame: wire.Request_Frame = .{};
+        @memcpy(frame.payload()[0..payload.len], payload);
+        try client.write_frame(frame.seal(header, payload.len));
     }
 
-    fn send_chunk(client: *Client, bytes: []const u8) !void {
-        if (bytes.len == 0)
-            return;
-        const deadline = client.deadline_ms orelse return client.connection.write(client.io, bytes);
-        const timeout = try client.remaining_ms(deadline);
+    fn send_request(client: *Client, header: wire.Header, request: anytype) !void {
+        var frame: wire.Request_Frame = .{};
+        const len = wire.encode_request(frame.payload(), request) catch return error.RequestTooLarge;
+        try client.write_frame(frame.seal(header, len));
+    }
+
+    fn send_call(client: *Client, syscall: u32, request: anytype) !u32 {
+        const id = client.new_id();
+        try client.send_request(.{ .call = .{ .id = id, .syscall = syscall } }, request);
+        return id;
+    }
+
+    fn write_frame(client: *Client, bytes: []const u8) !void {
+        const timeout = try client.io_timeout();
         const Outcome = union(enum) {
             write: anyerror!void,
             timer: std.Io.Cancelable!void,
@@ -278,11 +253,12 @@ pub const Client = struct {
         }
     }
 
-    fn remaining_ms(client: *Client, deadline: i64) !i64 {
-        const now = std.Io.Clock.awake.now(client.io).toMilliseconds();
-        if (now >= deadline)
+    fn io_timeout(client: *const Client) !i64 {
+        const deadline = client.deadline_ms orelse return client.progress_timeout_ms;
+        const remaining = deadline -| std.Io.Clock.awake.now(client.io).toMilliseconds();
+        if (remaining <= 0)
             return error.Timeout;
-        return deadline - now;
+        return @min(remaining, client.progress_timeout_ms);
     }
 
     fn read_return(client: *Client, id: u32, sink: *std.Io.Writer, expected_len: ?u32) !wire.Status {
@@ -373,10 +349,7 @@ pub const Client = struct {
     }
 
     fn receive_chunk(client: *Client) !void {
-        const timeout = if (client.deadline_ms) |deadline|
-            @min(client.progress_timeout_ms, try client.remaining_ms(deadline))
-        else
-            client.progress_timeout_ms;
+        const timeout = try client.io_timeout();
         const Outcome = union(enum) {
             read: anyerror!usize,
             timer: std.Io.Cancelable!void,
@@ -403,10 +376,3 @@ pub const Client = struct {
         }
     }
 };
-
-fn pair(first: u32, second: u32) [8]u8 {
-    var bytes: [8]u8 = undefined;
-    std.mem.writeInt(u32, bytes[0..4], first, .little);
-    std.mem.writeInt(u32, bytes[4..8], second, .little);
-    return bytes;
-}

@@ -48,7 +48,7 @@ const installed_tools: []const ToolDep = &.{
     },
     .{
         .dependency = "remote_rpc",
-        .artifacts = &.{ "ashet-remote-rpc", "remote-rpc-gen" },
+        .artifacts = &.{"ashet-remote-rpc"},
     },
     .{
         .dependency = "gui_designer",

@@ -117,12 +117,11 @@ pub fn initialize(comptime video_drivers: std.StaticStringMap(VideoDriverCtor)) 
     kernel_options = cli.options;
 
     for (cli.positionals) |arg| {
-        const tcp = std.mem.startsWith(u8, arg, "input:tcp:") or std.mem.startsWith(u8, arg, "video:tcp:");
-        var iter = std.mem.splitScalar(u8, arg, if (tcp) ':' else ';');
+        var iter = std.mem.splitScalar(u8, arg, ';');
         const component = iter.next().?; // first element does always exist
 
         if (std.mem.eql(u8, component, "drive")) {
-            // "drive:<image>:<rw|ro>"
+            // "drive;<image>;<rw|ro>"
             const disk_file = iter.next() orelse badKernelOption("drive", "missing file name", .{});
 
             const mode_str = iter.next() orelse "ro";
@@ -175,7 +174,7 @@ pub fn initialize(comptime video_drivers: std.StaticStringMap(VideoDriverCtor)) 
                 badKernelOption("input", "bad input device type '{s}'", .{device_type});
             }
         } else if (std.mem.eql(u8, component, "video")) {
-            // "video:<type>:<width>:<height>:<args>"
+            // "video;<type>;<width>;<height>;<args>"
             const device_type = iter.next() orelse badKernelOption("video", "missing video device type", .{});
 
             const res_x_str = iter.next() orelse badKernelOption("video", "missing horizontal resolution", .{});
@@ -195,7 +194,7 @@ pub fn initialize(comptime video_drivers: std.StaticStringMap(VideoDriverCtor)) 
                 };
                 ashet.drivers.install(&screen.driver);
             } else if (std.mem.eql(u8, device_type, "vnc")) {
-                // "video:vnc:<width>:<height>:<ip>:<port>"
+                // "video;vnc;<width>;<height>;<ip>;<port>"
 
                 const address_str = iter.next() orelse badKernelOption("video", "missing vnc address", .{});
                 const port_str = iter.next() orelse badKernelOption("video", "missing vnc port", .{});

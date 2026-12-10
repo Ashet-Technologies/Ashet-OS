@@ -22,16 +22,24 @@ pub fn main(init: std.process.Init) !void {
         \\pub const Call = struct {
         \\
     );
+    var request_alignment: u64 = 1;
     for (schema.syscalls) |call| {
-        try render_call(writer, schema, call, takes_callback(schema, call, seen));
+        const arguments = try classify_arguments(allocator, schema, call, .syscall);
+        for (arguments) |argument| {
+            if (argument.encoding == .aligned_slice) {
+                request_alignment = @max(request_alignment, argument.encoding.aligned_slice);
+            }
+        }
+        try render_call(writer, call, arguments, takes_callback(schema, call, seen));
     }
     try writer.writeAll("};\npub const ARC = struct {\n");
     for (schema.async_calls) |call| {
-        try render_arc(writer, schema, call, takes_callback(schema, call, seen));
+        const arguments = try classify_arguments(allocator, schema, call, .arc);
+        try render_arc(writer, call, arguments, takes_callback(schema, call, seen));
     }
     try writer.writeAll("};\n");
 
-    try render_request_alignment(writer, schema);
+    try writer.print("/// Aligns received frames for inline syscall arguments.\npub const request_alignment = {d};\n", .{request_alignment});
     try render_lua_registry(writer, "lua_calls", "Call", schema.syscalls);
     try render_lua_registry(writer, "lua_arcs", "ARC", schema.async_calls);
     try render_lua_enums(writer, schema);
@@ -53,35 +61,25 @@ pub fn main(init: std.process.Init) !void {
     try writer.writeAll("/// Frees an ARC allocated by create_arc.\n");
     try writer.writeAll("pub fn destroy_arc(allocator: std.mem.Allocator, arc: *abi.overlapped.ARC) void {\nswitch (@intFromEnum(arc.type)) {\n");
     for (schema.async_calls) |call| {
-        if (has_literal_inputs(schema, call, .arc)) {
-            try writer.print("ARC.{0f}.id => wire.ARC_Storage(ARC.{0f}.Native).destroy(allocator, ARC.{0f}.Native.from_arc(arc)),\n", .{name(call)});
-        } else {
-            try writer.print("ARC.{0f}.id => allocator.destroy(ARC.{0f}.Native.from_arc(arc)),\n", .{name(call)});
-        }
+        try writer.print("ARC.{f}.id => ARC.{f}.destroy(allocator, arc),\n", .{ name(call), name(call) });
     }
     try writer.writeAll("else => unreachable,\n}\n}\n");
     try writer.flush();
     try output.replace(init.io);
 }
 
-fn render_call(writer: *std.Io.Writer, schema: model.Document, call: model.GenericCall, unsupported: bool) !void {
+fn render_call(writer: *std.Io.Writer, call: model.GenericCall, arguments: []const Argument, unsupported: bool) !void {
     const id = @backingInt(call.uid);
     if (id == 0 or id >= @backingInt(wire_memory_first))
         return error.InvalidSyscallId;
     try writer.print("pub const {f} = struct {{\npub const id: u32 = {d};\nconst function = abi.{f};\n", .{ name(call), id, path(call) });
-    try render_lua_metadata(writer, schema, call, unsupported, "function");
+    try render_request(writer, call, arguments, unsupported, "function");
     try writer.writeAll("/// The successful native return type before projecting it onto the wire.\npub const Lua_Result = wire.Output_Type(@TypeOf(function));\n");
     try writer.writeAll("pub const Error_Code = enum(u16) { success = 0,\n");
     for (call.errors) |err| {
         try writer.print("{f} = {d},\n", .{ std.zig.fmtId(err.name), err.value });
     }
     try writer.writeAll("_, };\n");
-    try writer.writeAll("pub const Request = struct {\n");
-    for (call.logic_inputs, 0..) |param, index| {
-        try writer.print("{f}: wire.Wire_Type(@typeInfo(@TypeOf(function)).@\"fn\".param_types[{d}].?),\n", .{ std.zig.fmtId(param.name), index });
-    }
-    try writer.writeAll("};\n");
-    try render_request_codecs(writer, schema, call, .syscall);
     try writer.writeAll(
         \\pub const Response = wire.Wire_Type(wire.Output_Type(@TypeOf(function)));
         \\/// Decodes the result of a successful syscall.
@@ -110,16 +108,8 @@ fn render_call(writer: *std.Io.Writer, schema: model.Document, call: model.Gener
             \\
         );
     } else {
-        try writer.writeAll("const request = wire.decode_fields(payload, Literal_Request) catch return wire.Status.bad_payload;\n");
-        for (call.logic_inputs, 0..) |param, index| {
-            if (is_byte_string(schema, param.type)) {
-                try writer.print("const arg{d} = request.{f}.bytes() catch return wire.Status.bad_payload;\n", .{ index, std.zig.fmtId(param.name) });
-            } else if (immutable_slice_alignment(schema, param.type) != null) {
-                try writer.print("const arg{d} = request.{f}.resolve() catch return wire.Status.bad_payload;\n", .{ index, std.zig.fmtId(param.name) });
-            } else {
-                try writer.print("const arg{0d} = wire.to_abi(argument_types[{0d}], request.{1f}) catch return wire.Status.bad_payload;\n", .{ index, std.zig.fmtId(param.name) });
-            }
-        }
+        try writer.writeAll("const request = wire.decode_fields(payload, Request) catch return wire.Status.bad_payload;\n");
+        try render_arguments(writer, call, arguments, .syscall);
     }
 
     if (call.no_return) {
@@ -148,11 +138,13 @@ fn render_call(writer: *std.Io.Writer, schema: model.Document, call: model.Gener
 
 const wire_memory_first = @import("wire").Memory_Call.alloc;
 
-fn render_arc(writer: *std.Io.Writer, schema: model.Document, call: model.GenericCall, unsupported: bool) !void {
+fn render_arc(writer: *std.Io.Writer, call: model.GenericCall, arguments: []const Argument, unsupported: bool) !void {
     try writer.print("pub const {f} = struct {{\npub const id: u32 = {d};\npub const Native = abi.{f};\n", .{ name(call), @backingInt(call.uid), path(call) });
-    try render_lua_metadata(writer, schema, call, unsupported, "Native.init");
-    try writer.writeAll("pub const Request = Native.Inputs;\n");
-    try render_request_codecs(writer, schema, call, .arc);
+    try render_request(writer, call, arguments, unsupported, "Native.init");
+    const retain_bytes = for (arguments) |argument| {
+        if (argument.encoding == .bytes)
+            break true;
+    } else false;
     try writer.writeAll(
         \\pub const Response = Native.Outputs;
         \\/// Decodes the outputs of a successful ARC completion.
@@ -170,18 +162,16 @@ fn render_arc(writer: *std.Io.Writer, schema: model.Document, call: model.Generi
             \\}
             \\
         );
-    } else if (has_literal_inputs(schema, call, .arc)) {
-        try render_arc_creation(writer, schema, call);
     } else {
-        try writer.writeAll(
-            \\    const inputs = wire.decode_fields(payload, Request) catch return error.BadPayload;
-            \\    const arc = try allocator.create(Native);
-            \\    arc.* = Native.new(inputs);
-            \\    return &arc.arc;
-            \\}
-            \\
-        );
+        try render_arc_creation(writer, call, arguments, retain_bytes);
     }
+    try writer.writeAll("fn destroy(allocator: std.mem.Allocator, arc: *abi.overlapped.ARC) void {\n");
+    if (retain_bytes) {
+        try writer.writeAll("wire.ARC_Storage(Native).destroy(allocator, Native.from_arc(arc));\n");
+    } else {
+        try writer.writeAll("allocator.destroy(Native.from_arc(arc));\n");
+    }
+    try writer.writeAll("}\n");
     try writer.writeAll(
         \\fn complete(arc: *abi.overlapped.ARC, output: *std.Io.Writer) !wire.Status {
         \\    const instance = Native.from_arc(arc);
@@ -198,159 +188,101 @@ fn render_arc(writer: *std.Io.Writer, schema: model.Document, call: model.Generi
 
 const Request_Kind = enum { syscall, arc };
 
-fn render_request_codecs(writer: *std.Io.Writer, schema: model.Document, call: model.GenericCall, kind: Request_Kind) !void {
-    try writer.writeAll("const argument_types = @typeInfo(Lua_Arguments).@\"struct\".field_types;\n");
-    try writer.writeAll("/// Logical arguments with support for inline data.\npub const Literal_Request = struct {\n");
-    for (call.logic_inputs, 0..) |param, index| {
-        const field = std.zig.fmtId(param.name);
-        if (is_byte_string(schema, param.type)) {
-            try writer.print("{f}: wire.Byte_String,\n", .{field});
-        } else if (can_inline(schema, param.type, kind)) {
-            try writer.print("{f}: wire.Inline_Slice(argument_types[{d}]),\n", .{ field, index });
-        } else {
-            try writer.print("{f}: wire.Wire_Type(argument_types[{d}]),\n", .{ field, index });
-        }
-    }
-    try writer.writeAll(
-        \\};
-        \\/// Encodes a request that may include inline data.
-        \\pub fn encode_literal(output: *std.Io.Writer, request: Literal_Request) !void {
-        \\    try wire.put_fields(output, request);
-        \\}
-        \\/// Encodes a request using target addresses for slices.
-        \\pub fn encode(output: *std.Io.Writer, request: Request) !void {
-        \\
-    );
-    if (!has_literal_inputs(schema, call, kind)) {
-        try writer.writeAll("try wire.put_fields(output, request);\n}\n");
-        return;
-    }
+const Argument = struct {
+    encoding: union(enum) { value, bytes, aligned_slice: u64 } = .value,
+    nullable: bool = false,
+};
 
-    try writer.writeAll("try encode_literal(output, .{\n");
-    for (call.logic_inputs) |param| {
-        const field = std.zig.fmtId(param.name);
-        const literal = can_inline(schema, param.type, kind);
-        switch (kind) {
-            .syscall => {
-                if (literal) {
-                    try writer.print(".{0f} = .{{ .reference = request.{0f} }},\n", .{field});
-                } else {
-                    try writer.print(".{0f} = request.{0f},\n", .{field});
-                }
-            },
-            .arc => switch (param.role) {
-                .default => try writer.print(".{0f} = wire.from_abi(request.{0f}),\n", .{field}),
-                .input_slice => |fields| {
-                    try writer.print(".{f} = ", .{field});
-                    if (literal) {
-                        try writer.writeAll(".{ .reference = ");
-                    }
-                    try writer.print(".{{ .address = wire.address_bits(request.{f}), .count = request.{f} }}", .{ std.zig.fmtId(fields.ptr), std.zig.fmtId(fields.len) });
-                    if (literal) {
-                        try writer.writeAll(" }");
-                    }
-                    try writer.writeAll(",\n");
-                },
-                else => return error.InvalidArcInputRole,
-            },
-        }
+fn classify_arguments(allocator: std.mem.Allocator, schema: model.Document, call: model.GenericCall, kind: Request_Kind) ![]Argument {
+    const arguments = try allocator.alloc(Argument, call.logic_inputs.len);
+    for (arguments, call.logic_inputs) |*argument, param| {
+        argument.* = classify_argument(schema, param.type, kind);
     }
-    try writer.writeAll("});\n}\n");
+    return arguments;
 }
 
-fn render_arc_creation(writer: *std.Io.Writer, schema: model.Document, call: model.GenericCall) !void {
-    try writer.writeAll(
-        \\const request = wire.decode_fields(payload, Literal_Request) catch return error.BadPayload;
-        \\const Storage = wire.ARC_Storage(Native);
-        \\const storage = try Storage.create(allocator,
-        \\
-    );
-    for (call.logic_inputs) |param| {
-        if (is_byte_string(schema, param.type)) {
-            try writer.print("request.{f}.literal_len() + ", .{std.zig.fmtId(param.name)});
-        }
-    }
-    try writer.writeAll(
-        \\0);
-        \\errdefer Storage.destroy(allocator, &storage.native);
-        \\var tail = storage.literals();
-        \\var inputs: Request = undefined;
-        \\
-    );
-    for (call.logic_inputs, 0..) |param, index| {
-        const field = std.zig.fmtId(param.name);
-        switch (param.role) {
-            .default => try writer.print("inputs.{0f} = wire.to_abi(@FieldType(Request, \"{1s}\"), request.{0f}) catch return error.BadPayload;\n", .{ field, param.name }),
-            .input_slice => |fields| {
-                if (is_byte_string(schema, param.type)) {
-                    try writer.print("const arg{d} = request.{f}.retain(&tail) catch return error.BadPayload;\n", .{ index, field });
-                } else {
-                    try writer.print("const arg{0d} = wire.to_abi(argument_types[{0d}], request.{1f}) catch return error.BadPayload;\n", .{ index, field });
-                }
-                try writer.print("inputs.{f} = wire.address(@FieldType(Request, \"{s}\"), wire.address_bits(arg{d}.ptr));\n", .{ std.zig.fmtId(fields.ptr), fields.ptr, index });
-                try writer.print("inputs.{f} = @intCast(arg{d}.len);\n", .{ std.zig.fmtId(fields.len), index });
-            },
-            else => return error.InvalidArcInputRole,
-        }
-    }
-    try writer.writeAll("storage.native = Native.new(inputs);\nreturn &storage.native.arc;\n}\n");
-}
-
-fn render_request_alignment(writer: *std.Io.Writer, schema: model.Document) !void {
-    var alignment: u64 = 1;
-    for (schema.syscalls) |call| {
-        for (call.logic_inputs) |param| {
-            if (immutable_slice_alignment(schema, param.type)) |required| {
-                alignment = @max(alignment, required);
+fn classify_argument(schema: model.Document, index: model.TypeIndex, kind: Request_Kind) Argument {
+    return switch (schema.get_type(index).*) {
+        .alias => |child| classify_argument(schema, child, kind),
+        .typedef => |alias| classify_argument(schema, alias.alias, kind),
+        .optional => |child| blk: {
+            var argument = classify_argument(schema, child, kind);
+            argument.nullable = true;
+            if (argument.encoding == .bytes) {
+                argument.encoding = .value;
             }
-        }
-    }
-    try writer.print("/// Aligns the start of received frames for inline syscall arguments.\npub const request_alignment = {d};\n", .{alignment});
-}
-
-fn can_inline(schema: model.Document, index: model.TypeIndex, kind: Request_Kind) bool {
-    return is_byte_string(schema, index) or (kind == .syscall and immutable_slice_alignment(schema, index) != null);
-}
-
-fn immutable_slice_alignment(schema: model.Document, index: model.TypeIndex) ?u64 {
-    return switch (schema.get_type(index).*) {
-        .ptr => |ptr| if (ptr.size == .slice and ptr.is_const) ptr.alignment.? else null,
-        .alias, .optional => |child| immutable_slice_alignment(schema, child),
-        .typedef => |alias| immutable_slice_alignment(schema, alias.alias),
-        else => null,
+            break :blk argument;
+        },
+        .well_known => |known| .{ .encoding = if (known == .str or known == .bytestr) .bytes else .value },
+        .ptr => |ptr| if (kind == .syscall and ptr.size == .slice and ptr.is_const)
+            .{ .encoding = .{ .aligned_slice = ptr.alignment.? } }
+        else
+            .{},
+        else => .{},
     };
 }
 
-fn has_literal_inputs(schema: model.Document, call: model.GenericCall, kind: Request_Kind) bool {
-    for (call.logic_inputs) |param| {
-        if (can_inline(schema, param.type, kind))
-            return true;
-    }
-    return false;
-}
-
-fn is_byte_string(schema: model.Document, index: model.TypeIndex) bool {
-    return switch (schema.get_type(index).*) {
-        .well_known => |known| known == .str or known == .bytestr,
-        .alias => |child| is_byte_string(schema, child),
-        .typedef => |alias| is_byte_string(schema, alias.alias),
-        else => false,
-    };
-}
-
-fn render_lua_metadata(writer: *std.Io.Writer, schema: model.Document, call: model.GenericCall, unsupported: bool, function: []const u8) !void {
+fn render_request(writer: *std.Io.Writer, call: model.GenericCall, arguments: []const Argument, unsupported: bool, function: []const u8) !void {
     try writer.writeAll("/// The ABI namespace and name exposed to Lua.\npub const lua_path: [:0]const u8 = ");
     try write_lua_path(writer, call.full_qualified_name);
     try writer.print(
         ";\n/// Whether the RPC codec accepts calls from the host.\npub const lua_supported = {};\n" ++
-            "/// Logical ABI arguments in declaration order.\npub const Lua_Arguments = std.meta.ArgsTuple(@TypeOf({s}));\n",
+            "/// Logical ABI argument types in declaration order.\npub const argument_types = @typeInfo(std.meta.ArgsTuple(@TypeOf({s}))).@\"struct\".field_types;\n",
         .{ !unsupported, function },
     );
     try writer.writeAll("/// Which logical inputs admit a null address.\npub const lua_nullable = .{");
-    for (call.logic_inputs) |param| {
-        try writer.print("{},", .{is_nullable(schema, param.type)});
+    for (arguments) |argument| {
+        try writer.print("{},", .{argument.nullable});
+    }
+    try writer.writeAll("};\n/// Logical arguments carried by the request frame.\npub const Request = struct {\n");
+    for (call.logic_inputs, arguments, 0..) |param, argument, index| {
+        const field = std.zig.fmtId(param.name);
+        switch (argument.encoding) {
+            .bytes => try writer.print("{f}: wire.Byte_String,\n", .{field}),
+            .aligned_slice => try writer.print("{f}: wire.Inline_Slice(argument_types[{d}], true),\n", .{ field, index }),
+            .value => try writer.print("{f}: wire.Wire_Type(argument_types[{d}]),\n", .{ field, index }),
+        }
     }
     try writer.writeAll("};\n");
+}
+
+fn render_arguments(writer: *std.Io.Writer, call: model.GenericCall, arguments: []const Argument, kind: Request_Kind) !void {
+    const bad_payload = if (kind == .arc) "error.BadPayload" else "wire.Status.bad_payload";
+    for (call.logic_inputs, arguments, 0..) |param, argument, index| {
+        const field = std.zig.fmtId(param.name);
+        switch (argument.encoding) {
+            .bytes => try writer.print("const arg{d} = request.{f}.{s} catch return {s};\n", .{
+                index, field, if (kind == .arc) "retain(&tail)" else "resolve()", bad_payload,
+            }),
+            .aligned_slice => try writer.print("const arg{d} = request.{f}.resolve() catch return {s};\n", .{ index, field, bad_payload }),
+            .value => try writer.print("const arg{0d} = wire.to_abi(argument_types[{0d}], request.{1f}) catch return {2s};\n", .{ index, field, bad_payload }),
+        }
+    }
+}
+
+fn render_arc_creation(writer: *std.Io.Writer, call: model.GenericCall, arguments: []const Argument, retain_bytes: bool) !void {
+    if (arguments.len == 0) {
+        try writer.writeAll("if (payload.len != 0)\n    return error.BadPayload;\n");
+    } else {
+        try writer.writeAll("const request = wire.decode_fields(payload, Request) catch return error.BadPayload;\n");
+    }
+    if (retain_bytes) {
+        try writer.writeAll("const Storage = wire.ARC_Storage(Native);\nconst storage = try Storage.create(allocator, ");
+        for (call.logic_inputs, arguments) |param, argument| {
+            if (argument.encoding == .bytes) {
+                try writer.print("request.{f}.literal_len() + ", .{std.zig.fmtId(param.name)});
+            }
+        }
+        try writer.writeAll("0);\nerrdefer Storage.destroy(allocator, &storage.native);\nvar tail = storage.literals();\nconst native = &storage.native;\n");
+    } else {
+        try writer.writeAll("const native = try allocator.create(Native);\nerrdefer allocator.destroy(native);\n");
+    }
+    try render_arguments(writer, call, arguments, .arc);
+    try writer.writeAll("native.* = Native.init(");
+    for (arguments, 0..) |_, index| {
+        try writer.print("arg{d},", .{index});
+    }
+    try writer.writeAll(");\nreturn &native.arc;\n}\n");
 }
 
 fn render_lua_enums(writer: *std.Io.Writer, schema: model.Document) !void {
@@ -394,15 +326,6 @@ fn write_lua_path(writer: *std.Io.Writer, parts: model.FQN) !void {
         try writer.print("{f}", .{std.zig.fmtString(part)});
     }
     try writer.writeByte('"');
-}
-
-fn is_nullable(schema: model.Document, index: model.TypeIndex) bool {
-    return switch (schema.get_type(index).*) {
-        .optional => true,
-        .alias => |child| is_nullable(schema, child),
-        .typedef => |alias| is_nullable(schema, alias.alias),
-        else => false,
-    };
 }
 
 fn render_lua_registry(writer: *std.Io.Writer, registry: []const u8, container: []const u8, calls: []const model.GenericCall) !void {

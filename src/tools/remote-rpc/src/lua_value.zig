@@ -235,8 +235,8 @@ pub fn read_byte_string(state: State, index: c_int) !wire.Byte_String {
 }
 
 /// Reads an immutable syscall slice as a Lua array or a `{ptr, len}` reference.
-pub fn read_inline_slice(comptime T: type, allocator: std.mem.Allocator, state: State, index: c_int) !wire.Inline_Slice(T) {
-    const Element = std.meta.Child(@FieldType(wire.Inline_Slice(T), "literal"));
+pub fn read_inline_slice(comptime T: type, allocator: std.mem.Allocator, state: State, index: c_int) !wire.Inline_Slice(T, true) {
+    const Element = std.meta.Child(@FieldType(wire.Inline_Slice(T, true), "literal"));
     if (@typeInfo(T) == .optional and lua.lua_isnil(state, index))
         return .{ .reference = .{ .address = 0, .count = 0 } };
     if (Element == u8 and lua.lua_type(state, index) == lua.LUA_TSTRING)

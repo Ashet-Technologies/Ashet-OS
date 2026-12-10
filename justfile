@@ -18,6 +18,7 @@ build:
 
 # Build the OS images and run the smoke test for every config.
 test: build
+    {{zig}} build {{default_params}} --build-file src/tools/remote-rpc/build.zig test
     {{zig}} build {{default_params}}            \
         --build-file src/testsuite/build.zig    \
         --prefix zig-out                        \

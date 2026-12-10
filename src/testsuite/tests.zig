@@ -126,8 +126,8 @@ test "hosted profile appends the native transport arguments in order" {
     const expected = [_][]const u8{
         "./hosted kernel",
         "drive;disk image;ro",
-        "input:tcp:127.0.0.1:53001",
-        "video:tcp:640:400:127.0.0.1:53002",
+        "input;tcp;127.0.0.1;53001",
+        "video;tcp;640;400;127.0.0.1;53002",
     };
 
     try testing.expectEqual(expected.len, args.len);
@@ -139,6 +139,9 @@ test "hosted profile appends the native transport arguments in order" {
     const rpc_args = try profile.hosted_argv(allocator, mode, .{ .ip4 = .loopback(53001) }, .{ .ip4 = .loopback(53002) }, 53003);
     try testing.expectEqualDeep(&expected, rpc_args[0..expected.len]);
     try testing.expectEqualDeep(&[_][]const u8{ "serial;dummy", "serial;tcp;127.0.0.1;53003" }, rpc_args[expected.len..]);
+
+    const ipv6_args = try profile.hosted_argv(allocator, mode, .{ .ip6 = .loopback(53001) }, .{ .ip6 = .loopback(53002) }, null);
+    try testing.expectEqualDeep(&[_][]const u8{ "input;tcp;::1;53001", "video;tcp;640;400;::1;53002" }, ipv6_args[expected.len - 2 ..]);
 }
 
 test "Windows hosted profile uses Wine on Linux and launches directly on Windows" {
@@ -164,7 +167,7 @@ test "Windows hosted profile uses Wine on Linux and launches directly on Windows
     try testing.expectEqual(config.Hosted.LaunchMode.wine, linux_mode);
     try testing.expectEqual(config.Hosted.LaunchMode.native_windows, windows_mode);
 
-    const native_args = [_][]const u8{ "./hosted kernel.exe", "drive;disk image;ro", "input:tcp:127.0.0.1:53001", "video:tcp:640:400:127.0.0.1:53002" };
+    const native_args = [_][]const u8{ "./hosted kernel.exe", "drive;disk image;ro", "input;tcp;127.0.0.1;53001", "video;tcp;640;400;127.0.0.1;53002" };
     const wine_args = [_][]const u8{"wine"} ++ native_args;
     try testing.expectEqualDeep(&native_args, try profile.hosted_argv(allocator, windows_mode, .{ .ip4 = .loopback(53001) }, .{ .ip4 = .loopback(53002) }, null));
     try testing.expectEqualDeep(&wine_args, try profile.hosted_argv(allocator, linux_mode, .{ .ip4 = .loopback(53001) }, .{ .ip4 = .loopback(53002) }, null));

@@ -113,8 +113,8 @@ const Linux_Stream = struct {
 // Zig's Windows connect uses an AFD socket option that Wine rejects.
 const WindowsStream = struct {
     const ws = std.os.windows.ws2_32;
-    const Socket = usize;
-    const invalid_socket = std.math.maxInt(Socket);
+    const Socket_Handle = usize;
+    const invalid_socket = std.math.maxInt(Socket_Handle);
     const fionbio: c_ulong = 0x8004667e;
     const wsa_would_block = 10035;
 
@@ -140,15 +140,15 @@ const WindowsStream = struct {
         extern "ws2_32" fn WSAStartup(version: u16, data: *WsaData) callconv(.winapi) c_int;
         extern "ws2_32" fn WSACleanup() callconv(.winapi) c_int;
         extern "ws2_32" fn WSAGetLastError() callconv(.winapi) c_int;
-        extern "ws2_32" fn socket(family: c_int, socket_type: c_int, protocol: c_int) callconv(.winapi) Socket;
-        extern "ws2_32" fn closesocket(socket: Socket) callconv(.winapi) c_int;
-        extern "ws2_32" fn connect(socket: Socket, address: *const ws.sockaddr, length: c_int) callconv(.winapi) c_int;
-        extern "ws2_32" fn ioctlsocket(socket: Socket, command: c_ulong, value: *c_ulong) callconv(.winapi) c_int;
-        extern "ws2_32" fn recv(socket: Socket, data: [*]u8, length: c_int, flags: c_int) callconv(.winapi) c_int;
-        extern "ws2_32" fn send(socket: Socket, data: [*]const u8, length: c_int, flags: c_int) callconv(.winapi) c_int;
+        extern "ws2_32" fn socket(family: c_int, socket_type: c_int, protocol: c_int) callconv(.winapi) Socket_Handle;
+        extern "ws2_32" fn closesocket(socket: Socket_Handle) callconv(.winapi) c_int;
+        extern "ws2_32" fn connect(socket: Socket_Handle, address: *const ws.sockaddr, length: c_int) callconv(.winapi) c_int;
+        extern "ws2_32" fn ioctlsocket(socket: Socket_Handle, command: c_ulong, value: *c_ulong) callconv(.winapi) c_int;
+        extern "ws2_32" fn recv(socket: Socket_Handle, data: [*]u8, length: c_int, flags: c_int) callconv(.winapi) c_int;
+        extern "ws2_32" fn send(socket: Socket_Handle, data: [*]const u8, length: c_int, flags: c_int) callconv(.winapi) c_int;
     };
 
-    socket: Socket,
+    socket: Socket_Handle,
 
     fn connect(_: Io, endpoint: net.IpAddress, mode: Stream.Mode) !WindowsStream {
         var data: WsaData = undefined;

@@ -42,7 +42,6 @@ const Server = struct {
     receiver: wire.Aligned_Receiver(generated.request_alignment) = .{},
     pending: std.DoublyLinkedList = .{},
     ready: std.DoublyLinkedList = .{},
-    read_buffer: [512]u8 = undefined,
     read: Transport_ARC(serial.Read) = .{},
     read_timer: Transport_ARC(abi.clock.Timer) = .{},
     timer_armed: bool = false,
@@ -65,8 +64,7 @@ const Server = struct {
         id: u32,
         arc: *ARC,
         event: Event = .{},
-        pending_link: std.DoublyLinkedList.Node = .{},
-        ready_link: std.DoublyLinkedList.Node = .{},
+        link: std.DoublyLinkedList.Node = .{},
     };
 
     fn Transport_ARC(comptime Operation: type) type {
@@ -87,7 +85,7 @@ const Server = struct {
             // Deliver harvested host completions before handling a new
             // request, which could cancel one of those same operations.
             if (server.ready.popFirst()) |link| {
-                try server.complete(@fieldParentPtr("ready_link", link));
+                try server.complete(@fieldParentPtr("link", link));
             } else if (server.read.event.completed) {
                 try server.receive();
             } else if (server.read_timer.event.completed) {
@@ -113,11 +111,12 @@ const Server = struct {
         // Raw ABI calls share this queue and can supply arbitrary tags.
         var link = server.pending.first;
         while (link) |node| : (link = node.next) {
-            const pending: *Scheduled = @fieldParentPtr("pending_link", node);
+            const pending: *Scheduled = @fieldParentPtr("link", node);
             if (arc == pending.arc and arc.tag == @intFromPtr(&pending.event)) {
                 const event = Event.from_arc(arc);
                 const scheduled: *Scheduled = @alignCast(@fieldParentPtr("event", event));
-                server.ready.append(&scheduled.ready_link);
+                server.pending.remove(&scheduled.link);
+                server.ready.append(&scheduled.link);
                 return;
             }
         }
@@ -126,7 +125,7 @@ const Server = struct {
     fn find_scheduled(server: *const Server, id: u32) ?*Scheduled {
         var link = server.pending.first;
         while (link) |node| : (link = node.next) {
-            const scheduled: *Scheduled = @fieldParentPtr("pending_link", node);
+            const scheduled: *Scheduled = @fieldParentPtr("link", node);
             if (scheduled.id == id)
                 return scheduled;
         }
@@ -134,13 +133,13 @@ const Server = struct {
     }
 
     fn start_read(server: *Server) !void {
-        const len = @min(server.read_buffer.len, server.receiver.next_read_length());
+        const buffer = server.receiver.read_buffer();
         if (server.receiver.len != 0) {
             const deadline = abi.clock.monotonic().increment_by(abi.Duration.from_ms(1000));
             try server.read_timer.schedule(.init(deadline));
             server.timer_armed = true;
         }
-        try server.read.schedule(.init(server.port, server.read_buffer[0..len]));
+        try server.read.schedule(.init(server.port, buffer[0..@min(buffer.len, 512)]));
     }
 
     fn receive(server: *Server) !void {
@@ -157,10 +156,8 @@ const Server = struct {
         const read = &server.read.operation;
         try read.check_error();
         if (read.outputs.stop_reason == .none) {
-            for (server.read_buffer[0..read.outputs.read]) |byte| {
-                if (server.receiver.push(byte)) |frame| {
-                    try server.handle(frame);
-                }
+            if (server.receiver.received(read.outputs.read)) |frame| {
+                try server.handle(frame);
             }
         } else {
             server.receiver.reset();
@@ -224,7 +221,7 @@ const Server = struct {
             };
             return server.reply(id, @fromBackingInt(@backingInt(status)), &.{});
         };
-        server.pending.append(&scheduled.pending_link);
+        server.pending.append(&scheduled.link);
         try server.reply(id, .success, &.{});
     }
 
@@ -233,29 +230,34 @@ const Server = struct {
             return server.reply(id, @fromBackingInt(@backingInt(Cancel_Error.Unscheduled)), &.{});
         abi.overlapped.cancel(scheduled.arc) catch |err| switch (err) {
             error.Completed => {
-                try server.reply(id, @fromBackingInt(@backingInt(Cancel_Error.Completed)), &.{});
+                server.pending.remove(&scheduled.link);
+                server.reply(id, @fromBackingInt(@backingInt(Cancel_Error.Completed)), &.{}) catch |reply_error| {
+                    server.destroy_scheduled(scheduled);
+                    return reply_error;
+                };
                 return server.complete(scheduled);
             },
             error.Unscheduled => {
-                server.retire(scheduled);
+                server.pending.remove(&scheduled.link);
+                server.destroy_scheduled(scheduled);
                 return server.reply(id, @fromBackingInt(@backingInt(Cancel_Error.Unscheduled)), &.{});
             },
             error.Unexpected => return server.reply(id, wire.Status.from_error(error.Unexpected), &.{}),
         };
-        server.retire(scheduled);
+        server.pending.remove(&scheduled.link);
+        server.destroy_scheduled(scheduled);
         try server.reply(id, .success, &.{});
     }
 
     fn complete(server: *Server, scheduled: *Scheduled) !void {
-        defer server.retire(scheduled);
+        defer server.destroy_scheduled(scheduled);
         var output: std.Io.Writer.Allocating = .init(server.allocator);
         defer output.deinit();
         const status = try generated.complete_arc(scheduled.arc, &output.writer);
         try server.send(.{ .completed = .{ .id = scheduled.id, .status = status } }, output.written());
     }
 
-    fn retire(server: *Server, scheduled: *Scheduled) void {
-        server.pending.remove(&scheduled.pending_link);
+    fn destroy_scheduled(server: *Server, scheduled: *Scheduled) void {
         generated.destroy_arc(server.allocator, scheduled.arc);
         server.allocator.destroy(scheduled);
     }
