@@ -7,6 +7,7 @@ const dsl = @import("dsl.zig");
 const duration = @import("duration.zig");
 const keymaps = @import("keymaps");
 const image = @import("image.zig");
+const lua = @import("lua.zig");
 
 const Allocator = std.mem.Allocator;
 
@@ -27,6 +28,8 @@ pub fn Runner(comptime Backend: type) type {
         allocator: Allocator,
         output: image.Output,
         timeouts: Timeouts,
+        script_dir: []const u8 = ".",
+        lua_vm: lua.VM = .{},
 
         // Set when an error needs to be attributed to a statement or pattern.
         location: ?dsl.Location = null,
@@ -107,6 +110,7 @@ pub fn Runner(comptime Backend: type) type {
                     self.keymap = name;
                 },
                 .type_text => |inputs| try self.type_inputs(inputs, deadline),
+                .lua_load, .lua_call => try self.lua_vm.execute(self.output.io, self.allocator, self.script_dir, action, deadline),
 
                 .screenshot => |path| {
                     const capture = try self.backend.capture(self.allocator, deadline);

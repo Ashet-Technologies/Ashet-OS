@@ -42,12 +42,15 @@ pub const Config = struct {
     executable: []const u8,
     args: []const Argument,
     symbols: std.StringHashMapUnmanaged([]const u8),
+    has_rpc: bool = false,
 
+    /// Builds the QEMU command line with the sockets selected for this run.
     pub fn argv(
         self: Config,
         allocator: std.mem.Allocator,
         syslog: []const u8,
         qmp: []const u8,
+        rpc: ?[]const u8,
     ) ![][]const u8 {
         const result = try allocator.alloc([]const u8, self.args.len + 1);
         result[0] = self.executable;
@@ -57,31 +60,53 @@ pub const Config = struct {
                 .literal => |word| word,
                 .syslog => syslog,
                 .qmp => qmp,
+                .rpc => rpc orelse "null",
             };
         }
 
         return result;
     }
 
-    pub fn hosted_argv(self: Config, allocator: std.mem.Allocator, mode: Hosted.LaunchMode, input_endpoint: std.Io.net.IpAddress, video_endpoint: std.Io.net.IpAddress) ![][]const u8 {
+    /// Builds hosted launch arguments and adds COM1 and COM2 for an RPC run.
+    pub fn hosted_argv(self: Config, allocator: std.mem.Allocator, mode: Hosted.LaunchMode, input_endpoint: std.Io.net.IpAddress, video_endpoint: std.Io.net.IpAddress, serial_port: ?u16) ![][]const u8 {
         const wine = mode == .wine;
         const prefix_len: usize = if (wine) 1 else 0;
-        const result = try allocator.alloc([]const u8, prefix_len + 1 + self.args.len + 2);
+        const device_start = prefix_len + 1 + self.args.len;
+        const result = try allocator.alloc([]const u8, device_start + @as(usize, if (serial_port != null) 4 else 2));
         errdefer allocator.free(result);
 
         if (wine) result[0] = "wine";
         result[prefix_len] = self.executable;
         for (self.args, result[prefix_len + 1 ..][0..self.args.len]) |arg, *slot| {
             slot.* = arg.literal;
+            if (serial_port != null and (std.mem.startsWith(u8, arg.literal, "serial;") or std.mem.eql(u8, arg.literal, "serial")))
+                return error.ConflictingHostedSerialDevice;
         }
         const size = self.driver.hosted.size.?;
-        const input = try std.fmt.allocPrint(allocator, "input:tcp:{f}", .{input_endpoint});
+        const input = try std.fmt.allocPrint(allocator, "input;tcp;{f}", .{Tcp_Endpoint{ .address = input_endpoint }});
         errdefer allocator.free(input);
-        result[result.len - 2] = input;
-        result[result.len - 1] = try std.fmt.allocPrint(allocator, "video:tcp:{d}:{d}:{f}", .{
-            size.width, size.height, video_endpoint,
+        const video = try std.fmt.allocPrint(allocator, "video;tcp;{d};{d};{f}", .{
+            size.width, size.height, Tcp_Endpoint{ .address = video_endpoint },
         });
+        errdefer allocator.free(video);
+        result[device_start..][0..2].* = .{ input, video };
+        if (serial_port) |port| {
+            result[device_start + 2] = "serial;dummy";
+            result[device_start + 3] = try std.fmt.allocPrint(allocator, "serial;tcp;127.0.0.1;{d}", .{port});
+        }
         return result;
+    }
+};
+
+const Tcp_Endpoint = struct {
+    address: std.Io.net.IpAddress,
+
+    /// Formats a numeric address and port as separate hosted arguments.
+    pub fn format(endpoint: Tcp_Endpoint, writer: *std.Io.Writer) std.Io.Writer.Error!void {
+        switch (endpoint.address) {
+            .ip4 => |ip| try writer.print("{d}.{d}.{d}.{d};{d}", .{ ip.bytes[0], ip.bytes[1], ip.bytes[2], ip.bytes[3], ip.port }),
+            .ip6 => |ip| try writer.print("{f};{d}", .{ std.Io.net.Ip6Address.Unresolved{ .bytes = ip.bytes, .interface_name = null }, ip.port }),
+        }
     }
 };
 
@@ -89,6 +114,7 @@ pub const Argument = union(enum) {
     literal: []const u8,
     syslog,
     qmp,
+    rpc,
 };
 
 const Section = enum { system, qemu, hosted, symbols };
@@ -132,6 +158,7 @@ const ParseState = struct {
 
     has_syslog: bool = false,
     has_qmp: bool = false,
+    has_rpc: bool = false,
 
     fn read_line(self: *ParseState, allocator: std.mem.Allocator, line: []const u8) !void {
         if (line[0] == '[') {
@@ -268,6 +295,15 @@ const ParseState = struct {
             self.has_qmp = true;
             return .qmp;
         }
+        if (std.mem.eql(u8, word, "$RPC")) {
+            if (section != .qemu)
+                return error.UnexpectedRpc;
+            if (self.has_rpc)
+                return error.DuplicateRpc;
+
+            self.has_rpc = true;
+            return .rpc;
+        }
 
         return .{ .literal = word };
     }
@@ -302,7 +338,7 @@ const ParseState = struct {
             },
         };
 
-        return .{ .driver = backend, .executable = executable, .args = self.args.items, .symbols = self.symbols };
+        return .{ .driver = backend, .executable = executable, .args = self.args.items, .symbols = self.symbols, .has_rpc = self.has_rpc };
     }
 };
 

@@ -1,0 +1,18 @@
+# Stock hosted desktop at 640x400. The RPC app is icon 11.
+assert console "app[11]: disk='remote-rpc.ashex'"
+mouse move -640 -400 200ms
+mouse move 464 24 200ms
+mouse left down
+wait 40ms
+mouse left up
+wait 40ms
+mouse left down
+wait 40ms
+mouse left up
+wait "remote-rpc listening on COM2"
+
+lua-load ./rpc.lua
+lua-call check_rpc "hello from Lua"
+lua-call check_rpc 42
+lua-call check_buffers
+lua-call check_buffer_arcs

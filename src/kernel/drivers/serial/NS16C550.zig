@@ -1,4 +1,6 @@
 const std = @import("std");
+const ashet = @import("../../main.zig");
+const Read_Result = ashet.drivers.Serial_Device.Read_Result;
 
 pub const Parity = enum(u3) {
     none = 0b000,
@@ -20,27 +22,46 @@ pub const StopBits = enum(u1) {
     two = 1,
 };
 
+/// A 16550 driver using the given register access interface.
 pub fn NS16C550(comptime IO: type) type {
     return struct {
         const Port = @This();
 
+        driver: ashet.drivers.Driver,
         io: IO,
 
-        pub fn init(io: IO) Port {
+        pub fn init(io: IO, id: ashet.abi.io.serial.SerialPortID, name: []const u8) Port {
             return .{
+                .driver = .{
+                    .name = name,
+                    .class = .{ .serial_device = .{
+                        .id = id,
+                        .read_ready = dri_read,
+                        .write_ready = dri_write,
+                    } },
+                },
                 .io = io,
             };
         }
 
-        fn out(port: Port, reg: Register, value: u8) void {
+        fn dri_read(driver: *ashet.drivers.Driver, bytes: []u8) Read_Result {
+            return driver.resolve(Port, "driver").read_ready(bytes);
+        }
+
+        fn dri_write(driver: *ashet.drivers.Driver, bytes: []const u8) usize {
+            return driver.resolve(Port, "driver").write_ready(bytes);
+        }
+
+        fn out(port: *const Port, reg: Register, value: u8) void {
             port.io.write(reg, value);
         }
 
-        fn in(port: Port, reg: Register) u8 {
+        fn in(port: *const Port, reg: Register) u8 {
             return port.io.read(reg);
         }
 
-        pub fn configure(port: Port, baud_rate: u32, data_bits: DataBits, parity: Parity, stop_bits: StopBits) void {
+        /// Programs the baud rate, framing, and FIFOs for this UART.
+        pub fn configure(port: *const Port, baud_rate: u32, data_bits: DataBits, parity: Parity, stop_bits: StopBits) void {
             const divisor: u16 = @intCast(115_200 / baud_rate);
 
             var divisor_bits: [2]u8 = undefined;
@@ -89,30 +110,76 @@ pub fn NS16C550(comptime IO: type) type {
             }));
         }
 
-        fn get_lsr(port: Port) LSR {
+        fn get_lsr(port: *const Port) LSR {
             return @bitCast(port.in(.lsr));
         }
 
-        pub fn can_write(port: Port) bool {
+        pub fn can_write(port: *const Port) bool {
             return port.get_lsr().transmit_holding_register == .empty;
         }
 
-        pub fn write_byte(port: Port, value: u8) void {
+        /// Waits for transmit readiness and writes one byte.
+        pub fn write_byte(port: *const Port, value: u8) void {
             while (!port.can_write()) {
                 // TODO: Add timeout here
             }
             port.out(.data_divl, value);
         }
 
-        pub fn can_read(port: Port) bool {
+        /// With the FIFO enabled, THRE indicates that all 16 slots are free.
+        pub fn write_ready(port: *const Port, bytes: []const u8) usize {
+            if (!port.can_write())
+                return 0;
+            const count = @min(bytes.len, 16);
+            for (bytes[0..count]) |byte| {
+                port.out(.data_divl, byte);
+            }
+            return count;
+        }
+
+        /// Reports whether the receive FIFO contains a byte.
+        pub fn can_read(port: *const Port) bool {
             return port.get_lsr().data_ready;
         }
 
-        pub fn read_byte(port: Port) u8 {
+        /// Waits for receive readiness and reads one byte.
+        pub fn read_byte(port: *const Port) u8 {
             while (!port.can_read()) {
                 // TODO: Add timeout here
             }
             return port.in(.data_divl);
+        }
+
+        /// Drains the receive FIFO and returns both progress and the reception status.
+        pub fn read_ready(port: *const Port, bytes: []u8) Read_Result {
+            for (bytes, 0..) |*byte, count| {
+                const status = port.get_lsr();
+                const available = if (status.data_ready)
+                    port.in(.data_divl)
+                else
+                    null;
+                if (status.overrun_error)
+                    return .{ count, .overrun_error };
+                if (status.break_interrupt)
+                    return .{ count, .break_detected };
+                if (status.parity_error)
+                    return .{ count, .parity_error };
+                if (status.framing_error)
+                    return .{ count, .framing_error };
+                byte.* = available orelse return .{ count, .none };
+            }
+            return .{ bytes.len, .none };
+        }
+
+        /// Probes for a UART using its scratch register and restores the register.
+        pub fn is_present(port: *const Port) bool {
+            const saved = port.in(.scratch);
+            defer port.out(.scratch, saved);
+            port.out(.scratch, 0xA5);
+            if (port.in(.scratch) != 0xA5)
+                return false;
+            port.out(.scratch, 0x5A);
+            return port.in(.scratch) == 0x5A;
         }
     };
 }
@@ -168,4 +235,5 @@ pub const Register = enum(u3) {
     mcr = 4,
     lsr = 5,
     msr = 6,
+    scratch = 7,
 };

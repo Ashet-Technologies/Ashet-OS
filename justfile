@@ -7,13 +7,43 @@ optimize_apps := "debug"
 default_params := "-freference-trace=10"
 
 DEBUG_PORT := "/dev/waveshare-BCD6EEABCD.0"
+rpc_dir := "zig-out/rpc"
 
 export ZIG_LOCAL_CACHE_DIR := join(justfile_directory(), ".zig-cache")
 export ZIG_LOCAL_PKG_DIR   := join(justfile_directory(), "zig-pkg")
 
+[windows]
+test_qemu_bin := join(ZIG_LOCAL_PKG_DIR, "ashet_qemu-11.1.4-b0rKmGV6ACE9FhdziE8r4ebtuOoDjiGTqAvXjQsEW4kI", "x86_64-windows")
+
+[linux]
+test_qemu_bin := join(ZIG_LOCAL_PKG_DIR, "ashet_qemu-11.1.4-b0rKmGV6ACE9FhdziE8r4ebtuOoDjiGTqAvXjQsEW4kI", "x86_64-linux")
+
 build:
     {{zig}} build {{default_params}} --summary none -Doptimize-kernel={{optimize_kernel}} -Doptimize-apps={{optimize_apps}} rv32-qemu-virt
     {{zig}} build {{default_params}} --summary none -Doptimize-kernel={{optimize_kernel}} -Doptimize-apps={{optimize_apps}}
+
+# Build the OS images and run the smoke test for every config.
+[env("PATH", test_qemu_bin + PATH_VAR_SEP + env("PATH"))]
+test: build
+    {{zig}} build {{default_params}} --build-file src/tools/remote-rpc/build.zig test
+    {{zig}} build {{default_params}}            \
+        --build-file src/testsuite/build.zig    \
+        --prefix zig-out                        \
+        test install
+
+    # TODO: ./zig-out/bin/testsuite --config tests/configs/arm-ashet-hc.ini       tests/scripts/bios.smoke
+    ./zig-out/bin/testsuite --config tests/configs/arm-ashet-vhc.ini       tests/scripts/bios.smoke
+    # TODO: ./zig-out/bin/testsuite --config tests/configs/rv32-ashet-base.ini    tests/scripts/bios.smoke
+    ./zig-out/bin/testsuite --config tests/configs/rv32-qemu-virt.ini      tests/scripts/bios.smoke
+    ./zig-out/bin/testsuite --config tests/configs/x86-hosted-linux.ini    tests/scripts/bios.smoke
+    ./zig-out/bin/testsuite --config tests/configs/x86-hosted-windows.ini  tests/scripts/bios.smoke
+    ./zig-out/bin/testsuite --config tests/configs/x86-pc-generic-bios.ini tests/scripts/bios.smoke
+    ./zig-out/bin/testsuite --config tests/configs/x86-pc-generic-uefi.ini tests/scripts/bios.smoke
+    
+    ./zig-out/bin/testsuite --config tests/configs/x86-hosted-linux.ini    tests/scripts/rpc.smoke
+    ./zig-out/bin/testsuite --config tests/configs/x86-hosted-windows.ini  tests/scripts/rpc.smoke
+    ./zig-out/bin/testsuite --config tests/configs/x86-pc-generic-bios.ini tests/scripts/rpc.smoke
+    ./zig-out/bin/testsuite --config tests/configs/x86-pc-generic-uefi.ini tests/scripts/rpc.smoke
 
 [working-directory: 'src/kernel']
 build-kernel:
@@ -61,6 +91,33 @@ debug-filter:
 
 build-tools:
     {{zig}} build {{default_params}} tools 
+
+# Boot a PC guest with a COM2 socket for the RPC shell.
+rpc-launch:
+    #!/usr/bin/env bash
+    set -e
+    {{zig}} build {{default_params}} --summary none -Doptimize-kernel={{optimize_kernel}} -Doptimize-apps={{optimize_apps}} x86-pc-generic tools
+
+    rpc_dir="{{rpc_dir}}"
+    mkdir -m 700 -- "$rpc_dir"
+    cleanup() {
+        rm -f -- "$rpc_dir/com1.log" "$rpc_dir/com2.sock"
+        rmdir -- "$rpc_dir"
+    }
+    trap cleanup EXIT
+
+    echo "Double-click remote-rpc on the Ashet desktop, then run just rpc-shell in another terminal."
+    qemu-system-x86_64 \
+        -name ashet-rpc -display gtk \
+        -machine pc -cpu pentium2 -snapshot -nic none \
+        -drive if=ide,index=0,format=raw,file=zig-out/x86-pc-generic/disk.img \
+        -vga none -device VGA,xres=640,yres=400,xmax=640,ymax=400,edid=true \
+        -serial "stdio" \
+        -serial "unix:$rpc_dir/com2.sock,server=on,wait=off"
+
+# Connect the interactive Lua shell to the running PC guest.
+rpc-shell:
+    ./zig-out/bin/ashet-remote-rpc --unix "{{rpc_dir}}/com2.sock"
 
 build-vhc:
     rm -rf zig-out/arm-ashet-vhc

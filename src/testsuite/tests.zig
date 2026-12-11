@@ -41,6 +41,7 @@ test "QEMU profile preserves argument order and symbol paths" {
         \\[qemu] # arguments
         \\exe="./tools/my qemu"
         \\arg=-serial $SYSLOG
+        \\arg=-serial $RPC
         \\arg=-drive "file=images/my #disk.img",format=raw # boot image
         \\arg=-append "one\"two\\three"
         \\arg=-qmp $QMP
@@ -55,12 +56,15 @@ test "QEMU profile preserves argument order and symbol paths" {
     const allocator = arena.allocator();
     var parser: config.Parser = .{ .allocator = allocator, .source = source };
     const profile = try parser.parse();
-    const args = try profile.argv(allocator, "unix:/syslog,server=off", "unix:/qmp,server=off");
+    try testing.expect(profile.has_rpc);
+    const args = try profile.argv(allocator, "unix:/syslog,server=off", "unix:/qmp,server=off", "unix:/rpc,server=off");
 
     const expected = [_][]const u8{
         "./tools/my qemu",
         "-serial",
         "unix:/syslog,server=off",
+        "-serial",
+        "unix:/rpc,server=off",
         "-drive",
         "file=images/my #disk.img,format=raw",
         "-append",
@@ -72,19 +76,23 @@ test "QEMU profile preserves argument order and symbol paths" {
     for (expected, args) |argument, actual| {
         try testing.expectEqualStrings(argument, actual);
     }
+    var without_rpc = expected;
+    without_rpc[4] = "null";
+    try testing.expectEqualDeep(&without_rpc, try profile.argv(allocator, "unix:/syslog,server=off", "unix:/qmp,server=off", null));
 
     try testing.expectEqual(2, profile.symbols.count());
     try testing.expectEqualStrings("debug/init # test.elf", profile.symbols.get("init.ashex").?);
     try testing.expectEqualStrings("debug/kernel.elf", profile.symbols.get("kernel").?);
 }
 
-test "QEMU profile requires one of each socket placeholder and rejects malformed arguments" {
+test "QEMU profile requires syslog and QMP and rejects duplicate placeholders" {
     const base = "[system]\ndriver=qemu\n[qemu]\nexe=qemu\n";
     const cases = [_]struct { source: []const u8, err: anyerror, line: usize }{
         .{ .source = base ++ "arg=-qmp $QMP\n", .err = error.MissingSyslog, .line = 5 },
         .{ .source = base ++ "arg=-serial $SYSLOG\n", .err = error.MissingQmp, .line = 5 },
         .{ .source = base ++ "arg=$SYSLOG\narg=$SYSLOG\n", .err = error.DuplicateSyslog, .line = 6 },
         .{ .source = base ++ "arg=$QMP $QMP\n", .err = error.DuplicateQmp, .line = 5 },
+        .{ .source = base ++ "arg=$RPC $RPC\n", .err = error.DuplicateRpc, .line = 5 },
         .{ .source = base ++ "arg=\"disk path\n", .err = error.UnclosedQuote, .line = 5 },
         .{ .source = base ++ "arg= # no arguments\n", .err = error.ExpectedArgument, .line = 5 },
     };
@@ -122,12 +130,12 @@ test "hosted profile appends the native transport arguments in order" {
     try testing.expectEqual(null, profile.driver.hosted.launch_mode(.windows));
     const mode = profile.driver.hosted.launch_mode(.linux).?;
     try testing.expectEqual(config.Hosted.LaunchMode.native_linux, mode);
-    const args = try profile.hosted_argv(allocator, mode, .{ .ip4 = .loopback(53001) }, .{ .ip4 = .loopback(53002) });
+    const args = try profile.hosted_argv(allocator, mode, .{ .ip4 = .loopback(53001) }, .{ .ip4 = .loopback(53002) }, null);
     const expected = [_][]const u8{
         "./hosted kernel",
         "drive;disk image;ro",
-        "input:tcp:127.0.0.1:53001",
-        "video:tcp:640:400:127.0.0.1:53002",
+        "input;tcp;127.0.0.1;53001",
+        "video;tcp;640;400;127.0.0.1;53002",
     };
 
     try testing.expectEqual(expected.len, args.len);
@@ -135,6 +143,13 @@ test "hosted profile appends the native transport arguments in order" {
         try testing.expectEqualStrings(argument, actual);
     }
     try testing.expectEqualStrings("kernel.elf", profile.symbols.get("kernel").?);
+
+    const rpc_args = try profile.hosted_argv(allocator, mode, .{ .ip4 = .loopback(53001) }, .{ .ip4 = .loopback(53002) }, 53003);
+    try testing.expectEqualDeep(&expected, rpc_args[0..expected.len]);
+    try testing.expectEqualDeep(&[_][]const u8{ "serial;dummy", "serial;tcp;127.0.0.1;53003" }, rpc_args[expected.len..]);
+
+    const ipv6_args = try profile.hosted_argv(allocator, mode, .{ .ip6 = .loopback(53001) }, .{ .ip6 = .loopback(53002) }, null);
+    try testing.expectEqualDeep(&[_][]const u8{ "input;tcp;::1;53001", "video;tcp;640;400;::1;53002" }, ipv6_args[expected.len - 2 ..]);
 }
 
 test "Windows hosted profile uses Wine on Linux and launches directly on Windows" {
@@ -160,10 +175,10 @@ test "Windows hosted profile uses Wine on Linux and launches directly on Windows
     try testing.expectEqual(config.Hosted.LaunchMode.wine, linux_mode);
     try testing.expectEqual(config.Hosted.LaunchMode.native_windows, windows_mode);
 
-    const native_args = [_][]const u8{ "./hosted kernel.exe", "drive;disk image;ro", "input:tcp:127.0.0.1:53001", "video:tcp:640:400:127.0.0.1:53002" };
+    const native_args = [_][]const u8{ "./hosted kernel.exe", "drive;disk image;ro", "input;tcp;127.0.0.1;53001", "video;tcp;640;400;127.0.0.1;53002" };
     const wine_args = [_][]const u8{"wine"} ++ native_args;
-    try testing.expectEqualDeep(&native_args, try profile.hosted_argv(allocator, windows_mode, .{ .ip4 = .loopback(53001) }, .{ .ip4 = .loopback(53002) }));
-    try testing.expectEqualDeep(&wine_args, try profile.hosted_argv(allocator, linux_mode, .{ .ip4 = .loopback(53001) }, .{ .ip4 = .loopback(53002) }));
+    try testing.expectEqualDeep(&native_args, try profile.hosted_argv(allocator, windows_mode, .{ .ip4 = .loopback(53001) }, .{ .ip4 = .loopback(53002) }, null));
+    try testing.expectEqualDeep(&wine_args, try profile.hosted_argv(allocator, linux_mode, .{ .ip4 = .loopback(53001) }, .{ .ip4 = .loopback(53002) }, null));
 }
 
 test "hosted profile checks dimensions and rejects QEMU placeholders" {
@@ -179,6 +194,7 @@ test "hosted profile checks dimensions and rejects QEMU placeholders" {
         .{ .source = base ++ "size=640x400\nsize=320x200\n", .err = error.DuplicateScreenSize },
         .{ .source = base ++ "size=640x400\narg=$QMP\n", .err = error.UnexpectedQmp },
         .{ .source = base ++ "size=640x400\narg=$SYSLOG\n", .err = error.UnexpectedSyslog },
+        .{ .source = base ++ "size=640x400\narg=$RPC\n", .err = error.UnexpectedRpc },
         .{ .source = base ++ "[qemu]\n", .err = error.ConflictingBackendSections },
         .{ .source = "[system]\ndriver=hosted\n[qemu]\nexe=qemu\n", .err = error.MissingBackendSection },
     };
@@ -210,6 +226,10 @@ test "DSL parses nested loops, aliases, strings, and both scroll forms" {
         \\mouse scroll 50 25
         \\type "Hello, \"World\" #1" enter
         \\screenshot "nested/my photo.abm"
+        \\repeat 2 {
+        \\  lua-load "./fixture file.lua"
+        \\  lua-call check "" 42 "hello world"
+        \\}
     ;
 
     var arena = std.heap.ArenaAllocator.init(testing.allocator);
@@ -218,7 +238,7 @@ test "DSL parses nested loops, aliases, strings, and both scroll forms" {
     var parser: dsl.Parser = .{ .allocator = arena.allocator(), .source = source };
     const script = try parser.parse();
 
-    try testing.expectEqual(6, script.len);
+    try testing.expectEqual(7, script.len);
     try testing.expectEqual(duration.Duration.from_milliseconds(5000), script[0].action.delay);
 
     const outer = script[1].action.repeat.body;
@@ -235,6 +255,13 @@ test "DSL parses nested loops, aliases, strings, and both scroll forms" {
     try testing.expectEqualStrings("Hello, \"World\" #1", inputs[0].text);
     try testing.expectEqualStrings("enter", inputs[1].key);
     try testing.expectEqualStrings("nested/my photo.abm", script[5].action.screenshot);
+    const lua_block = script[6].action.repeat.body;
+    try testing.expect(dsl.uses_lua(script));
+    try testing.expect(!dsl.uses_lua(script[0..6]));
+    try testing.expectEqualStrings("./fixture file.lua", lua_block[0].action.lua_load);
+    const call = lua_block[1].action.lua_call;
+    try testing.expectEqualStrings("check", call.name);
+    try testing.expectEqualDeep(&[_][]const u8{ "", "42", "hello world" }, call.args);
 }
 
 test "syntax errors identify the script location" {

@@ -13,69 +13,45 @@ const logger = std.log.scoped(.hosted);
 const Record = [8]u8;
 const RecordKind = enum(u8) { key = 1, motion = 2, button = 3, scroll = 4 };
 
-io: Io,
 stream: TcpStream,
-storage: [32]Record = undefined,
-records: Io.Queue(Record) = undefined,
-read_task: Io.Future(anyerror!void) = undefined,
-retired: bool = false,
+batch: [8 * @sizeOf(Record)]u8 = undefined,
+used: usize = 0,
 
 driver: Driver = .{
     .name = "Hosted TCP Input",
     .class = .{ .input = .{ .pollFn = poll } },
 },
 
+/// Connects to the host input stream for polling on the kernel tick.
 pub fn init(device: *Input, io: Io, endpoint: Io.net.IpAddress) !void {
-    const stream = try TcpStream.connect(io, endpoint);
-    errdefer stream.close(io);
-
-    device.* = .{ .io = io, .stream = stream };
-    device.records = .init(&device.storage);
-    device.read_task = try io.concurrent(read_records, .{device});
-}
-
-fn read_records(device: *Input) anyerror!void {
-    defer device.records.close(device.io);
-    defer device.stream.close(device.io);
-
-    // Blocking host I/O stays on an I/O worker. Only the kernel tick injects
-    // input into Ashet's event queue.
-    var record: Record = undefined;
-    var used: usize = 0;
-    while (true) {
-        const len = try device.stream.read(device.io, record[used..]);
-        if (len == 0) {
-            if (used != 0) return error.TruncatedInputRecord;
-            return;
-        }
-        used += len;
-        if (used == record.len) {
-            try device.records.putOne(device.io, record);
-            used = 0;
-        }
-    }
+    device.* = .{ .stream = try TcpStream.connect(io, endpoint, .nonblocking) };
 }
 
 fn poll(driver: *Driver) void {
     const device: *Input = @alignCast(@fieldParentPtr("driver", driver));
-    if (device.retired)
+    if (!device.stream.is_open())
         return;
 
-    // A scroll record can generate two raw events. Leave time for the rest
-    // of the tick even if the host queues a burst of input.
-    var batch: [8]Record = undefined;
-    const count = device.records.getUncancelable(device.io, &batch, 0) catch {
-        device.retired = true;
-        device.read_task.await(device.io) catch |err| {
-            logger.warn("TCP input stopped: {t}", .{err});
-        };
+    const received = device.stream.try_read(device.batch[device.used..]) catch |err| {
+        device.stream.close();
+        if (err == error.StreamClosed and device.used == 0)
+            return;
+        const reason = if (err == error.StreamClosed) error.TruncatedInputRecord else err;
+        logger.warn("TCP input stopped: {t}", .{reason});
         return;
     };
-    for (batch[0..count]) |*record| {
+    if (received == 0)
+        return;
+
+    const total = device.used + received;
+    const complete = total - total % @sizeOf(Record);
+    for (std.mem.bytesAsSlice(Record, device.batch[0..complete])) |*record| {
         dispatch(record) catch |err| {
             logger.warn("discarded TCP input record: {t}", .{err});
         };
     }
+    device.used = total - complete;
+    std.mem.copyForwards(u8, device.batch[0..device.used], device.batch[complete..total]);
 }
 
 fn dispatch(record: *const Record) !void {

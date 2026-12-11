@@ -348,6 +348,7 @@ fn global_kernel_tick(_: ?*anyopaque) callconv(.ashetos) u32 {
         input.tick();
         time.tick();
         io.i2c.tick();
+        io.serial.tick();
         scheduler.yield();
     }
 }

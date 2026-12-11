@@ -50,8 +50,10 @@ fn initialize() !void {
     systick.init();
 
     logger.info("initialize PL011 uart...", .{});
-    hw.uart0 = ashet.drivers.serial.PL011.init(mmap.uart0.offset);
-    hw.uart1 = ashet.drivers.serial.PL011.init(mmap.uart1.offset);
+    hw.uart0 = ashet.drivers.serial.PL011.init(mmap.uart0.offset, @fromBackingInt(0), "COM1");
+    hw.uart1 = ashet.drivers.serial.PL011.init(mmap.uart1.offset, @fromBackingInt(1), "COM2");
+    ashet.drivers.install(&hw.uart0.driver);
+    ashet.drivers.install(&hw.uart1.driver);
 
     logger.info("initialize Goldfish rtc...", .{});
     hw.rtc = ashet.drivers.rtc.Goldfish.init(mmap.goldfish.offset);
@@ -62,33 +64,11 @@ fn initialize() !void {
     logger.info("scan virtio devices...", .{});
     try ashet.drivers.scanVirtioDevices(ashet.memory.allocator, virtio_config);
 
-    // ashet.drivers.install(&hw.uart0.driver);
-    // ashet.drivers.install(&hw.uart1.driver);
     ashet.drivers.install(&hw.rtc.driver);
 }
 
 fn debugWrite(msg: []const u8) void {
-    const pl011: *volatile ashet.drivers.serial.PL011.Registers = @ptrFromInt(mmap.uart0.offset);
-    const old_cr = pl011.CR;
-    defer pl011.CR = old_cr;
-
-    pl011.CR |= (1 << 8) | (1 << 0);
-
-    for (msg) |c| {
-        pl011.DR = c;
-    }
-}
-
-pub fn binaryDebugWrite(msg: []const u8) void {
-    const pl011: *volatile ashet.drivers.serial.PL011.Registers = @ptrFromInt(mmap.uart1.offset);
-    const old_cr = pl011.CR;
-    defer pl011.CR = old_cr;
-
-    pl011.CR |= (1 << 8) | (1 << 0);
-
-    for (msg) |c| {
-        pl011.DR = c;
-    }
+    ashet.drivers.serial.PL011.write_debug(mmap.uart0.offset, msg);
 }
 
 extern const __machine_linmem_start: u8 align(4);

@@ -146,8 +146,8 @@ const async_call_handlers = std.EnumArray(ashet.abi.overlapped.ARC.Type, AsyncHa
     .io_serial_configure = AsyncHandler.todo("io_serial_configure"),
     .io_serial_control = AsyncHandler.todo("io_serial_control"),
     .io_serial_query_control = AsyncHandler.todo("io_serial_query_control"),
-    .io_serial_write = AsyncHandler.todo("io_serial_write"),
-    .io_serial_read = AsyncHandler.todo("io_serial_read"),
+    .io_serial_write = AsyncHandler.wrap(ashet.io.serial.begin_write),
+    .io_serial_read = AsyncHandler.wrap(ashet.io.serial.begin_read),
     .io_serial_break = AsyncHandler.todo("io_serial_break"),
 
     .io_i2c_execute = AsyncHandler.wrap(ashet.io.i2c.execute_async),
@@ -365,12 +365,14 @@ pub fn cancel_with_context(call: *AsyncCall, context: *Context, queue_name: Cont
             std.debug.assert(call.work_link.next == null);
             // We're already done
             context.completed.remove(&call.owner_link);
+            call.destroy();
             return error.Completed;
         },
         .in_flight => {
             if (call.cancel_fn) |cancel_fn| {
                 context.in_flight.remove(&call.owner_link);
                 cancel_fn(call);
+                call.destroy();
             } else {
                 // TODO: Implement actual cancelling of events
                 logger.err("non-implemented cancel of type {!} ({})", .{

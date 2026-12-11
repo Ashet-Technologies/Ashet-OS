@@ -3,10 +3,18 @@
 ```sh
 zig-0.17.1 build x86-pc-generic
 zig-0.17.1 build --build-file src/testsuite/build.zig
-src/testsuite/zig-out/bin/testsuite \
+test_qemu_bin="$(just --evaluate test_qemu_bin)"
+PATH="$test_qemu_bin:$PATH" src/testsuite/zig-out/bin/testsuite \
   --config tests/configs/x86-pc-generic-bios.ini \
   tests/scripts/bios.smoke
 ```
+
+On Linux, `just test` and CI put the pinned QEMU from `zig-pkg` on `PATH`
+for the smoke tests.
+
+QEMU profiles can put `arg=-serial $RPC` after `arg=-serial $SYSLOG` to
+connect COM2 to Lua RPC. The runner opens the RPC socket for scripts with Lua
+commands. Other scripts attach COM2 to QEMU's `null` backend.
 
 ## Script commands
 
@@ -23,3 +31,11 @@ src/testsuite/zig-out/bin/testsuite \
 | `keymap de`, `keymap pl`                         | Select the runner’s text mapping for the layout already active in the guest. The stock BIOS image and runner default to `de`.       |
 | `type f3, "foo", tab, tab, Return, "hello", tab` | Type quoted text through the selected layout and tap named keys in the given order. Separate inputs with spaces or optional commas. |
 | `screenshot foo.abm`                             | Save an opaque ABM bitmap inside the run directory.                                                                                 |
+| `lua-load ./fixture.lua`                         | Execute a Lua file in this test's Lua state. Resolve relative paths from the test script's directory.                               |
+| `lua-call check_rpc "hello" 42`                  | Call a global Lua function. Both arguments are strings, and return values are discarded.                                            |
+
+```sh
+zig-0.17.1 build x86-hosted-linux
+zig-0.17.1 build --build-file src/testsuite/build.zig --prefix zig-out
+./zig-out/bin/testsuite --config tests/configs/x86-hosted-linux.ini tests/scripts/rpc.smoke
+```

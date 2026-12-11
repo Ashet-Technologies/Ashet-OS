@@ -47,6 +47,10 @@ const installed_tools: []const ToolDep = &.{
         .artifacts = &.{"sermon"},
     },
     .{
+        .dependency = "remote_rpc",
+        .artifacts = &.{"ashet-remote-rpc"},
+    },
+    .{
         .dependency = "gui_designer",
         .artifacts = &.{ "gui-editor", "gui-compiler" },
     },
@@ -173,10 +177,10 @@ pub fn build(b: *std.Build) void {
                 @tagName(machine),
             });
             inline for (.{ os_files.embeds.items, os_files.copies.items }) |files| {
-            for (files) |file| {
-                const file_path = b.graph.wip_configuration.stringSlice(file.sub_path);
-                std.debug.print("- {s}\n", .{file_path});
-            }
+                for (files) |file| {
+                    const file_path = b.graph.wip_configuration.stringSlice(file.sub_path);
+                    std.debug.print("- {s}\n", .{file_path});
+                }
             }
         }
     }
@@ -246,6 +250,7 @@ pub fn build(b: *std.Build) void {
             .{ .name = "dungeon.ashex", .exe = get_named_file(os_files, "apps/dungeon.elf") },
             .{ .name = "ntp-client.ashex", .exe = get_named_file(os_files, "apps/ntp-client.elf") },
             .{ .name = "i2c-scan.ashex", .exe = get_named_file(os_files, "apps/i2c-scan.elf") },
+            .{ .name = "remote-rpc.ashex", .exe = get_named_file(os_files, "apps/remote-rpc.elf") },
             .{ .name = "widgets.ashex", .exe = get_named_file(os_files, "apps/widgets.elf") },
             .{ .name = "2048.ashex", .exe = get_named_file(os_files, "apps/2048.elf") },
         };
@@ -590,16 +595,16 @@ const qemu_display_flags: std.EnumArray(QemuDisplayMode, []const []const u8) = .
 
 fn get_optional_named_file(write_files: *std.Build.Step.WriteFile, sub_path: []const u8) ?std.Build.LazyPath {
     inline for (.{ write_files.embeds.items, write_files.copies.items }) |files| {
-    for (files) |file| {
-        const file_path = write_files.step.owner.graph.wip_configuration.stringSlice(file.sub_path);
-        if (path_eql(file_path, sub_path))
-            return .{
-                .generated = .{
-                    .index = write_files.generated_directory,
-                    .sub_path = file_path,
-                },
-            };
-    }
+        for (files) |file| {
+            const file_path = write_files.step.owner.graph.wip_configuration.stringSlice(file.sub_path);
+            if (path_eql(file_path, sub_path))
+                return .{
+                    .generated = .{
+                        .index = write_files.generated_directory,
+                        .sub_path = file_path,
+                    },
+                };
+        }
     }
     return null;
 }
@@ -614,10 +619,10 @@ fn get_named_file(write_files: *std.Build.Step.WriteFile, sub_path: []const u8) 
         write_files.step.name,
     });
     inline for (.{ write_files.embeds.items, write_files.copies.items }) |files| {
-    for (files) |file| {
-        const file_path = write_files.step.owner.graph.wip_configuration.stringSlice(file.sub_path);
-        std.debug.print("- '{s}'\n", .{file_path});
-    }
+        for (files) |file| {
+            const file_path = write_files.step.owner.graph.wip_configuration.stringSlice(file.sub_path);
+            std.debug.print("- '{s}'\n", .{file_path});
+        }
     }
     std.process.exit(1);
 }

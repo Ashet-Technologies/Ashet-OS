@@ -207,7 +207,7 @@ pub fn initialize() void {
 
         fs.* = FileSystem{
             .enabled = true,
-            .id = @as(ashet.abi.FileSystemId, @enumFromInt(index + 1)),
+            .id = @as(ashet.abi.FileSystemId, @fromBackingInt(@intCast(index + 1))),
             .block_device = dev,
             .name = undefined,
             .driver = undefined,
@@ -294,7 +294,7 @@ const iop_handlers = struct {
     fn fs_sync(call: *ashet.overlapped.AsyncCall, inputs: fs_abi.Sync.Inputs) fs_abi.Sync.Error!fs_abi.Sync.Outputs {
         _ = call;
         _ = inputs;
-        @panic("open_dir not implemented yet!");
+        @panic("sync not implemented yet!");
     }
 
     fn fs_open_drive(call: *ashet.overlapped.AsyncCall, inputs: fs_abi.OpenDrive.Inputs) fs_abi.OpenDrive.Error!fs_abi.OpenDrive.Outputs {
@@ -305,11 +305,10 @@ const iop_handlers = struct {
     }
 
     fn fs_open_drive_impl(call: *ashet.overlapped.AsyncCall, inputs: fs_abi.OpenDrive.Inputs) fs_abi.OpenDrive.Error!fs_abi.OpenDrive.Outputs {
-
         const disk_id = if (inputs.fs_id == .system)
             sys_disk_index
         else
-            @intFromEnum(inputs.fs_id) - 1;
+            @backingInt(inputs.fs_id) - 1;
 
         if (!filesystems[disk_id].enabled) {
             return error.InvalidFileSystem;
@@ -338,7 +337,6 @@ const iop_handlers = struct {
     }
 
     fn fs_open_dir_impl(call: *ashet.overlapped.AsyncCall, inputs: fs_abi.OpenDir.Inputs) fs_abi.OpenDir.Error!fs_abi.OpenDir.Outputs {
-
         const ctx: *Directory = try resolve_dir(call, inputs.start_dir);
 
         var canonical_path: ?[]u8 = try normalizePathAlloc(ashet.memory.allocator, ctx.canonical_path, inputs.path_ptr[0..inputs.path_len]);
@@ -431,7 +429,6 @@ const iop_handlers = struct {
     }
 
     fn fs_open_file_impl(call: *ashet.overlapped.AsyncCall, inputs: fs_abi.OpenFile.Inputs) fs_abi.OpenFile.Error!fs_abi.OpenFile.Outputs {
-
         const ctx: *Directory = try resolve_dir(call, inputs.dir);
 
         const canonical_path = try normalizePathAlloc(ashet.memory.allocator, ctx.canonical_path, inputs.path_ptr[0..inputs.path_len]);
@@ -641,7 +638,7 @@ pub fn openDrive(call: *ashet.overlapped.AsyncCall, inputs: fs_abi.OpenDrive.Inp
     const disk_id = if (inputs.fs_id == .system)
         sys_disk_index
     else
-        @intFromEnum(inputs.fs_id) - 1;
+        @backingInt(inputs.fs_id) - 1;
 
     if (!filesystems[disk_id].enabled) {
         return call.finalize(fs_abi.OpenDrive, error.InvalidFileSystem);

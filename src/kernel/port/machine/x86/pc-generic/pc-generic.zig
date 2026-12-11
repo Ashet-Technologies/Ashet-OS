@@ -137,19 +137,30 @@ fn initialize() !void {
     x86.idt.enableIRQ(0);
 
     logger.debug("initialize serial ports...", .{});
-    hw.serial0 = NS16C550.init(.{ .base_port = COM1_PORT });
-    hw.serial1 = NS16C550.init(.{ .base_port = COM2_PORT });
-    hw.serial2 = NS16C550.init(.{ .base_port = COM3_PORT });
-    hw.serial3 = NS16C550.init(.{ .base_port = COM4_PORT });
+    hw.serial0 = NS16C550.init(.{ .base_port = COM1_PORT }, @fromBackingInt(0), "COM1");
+    hw.serial1 = NS16C550.init(.{ .base_port = COM2_PORT }, @fromBackingInt(1), "COM2");
+    hw.serial2 = NS16C550.init(.{ .base_port = COM3_PORT }, @fromBackingInt(2), "COM3");
+    hw.serial3 = NS16C550.init(.{ .base_port = COM4_PORT }, @fromBackingInt(3), "COM4");
 
-    // we have to configure serial0 as we may use it for debug logging:
-    hw.serial0.configure(
-        115_200,
-        .eight,
-        .none,
-        .one,
-    );
-    serial_ready = true;
+    if (hw.serial0.is_present()) {
+        hw.serial0.configure(115_200, .eight, .none, .one);
+        ashet.drivers.install(&hw.serial0.driver);
+
+        // Mark serial port as ready for logging:
+        serial_ready = true;
+    }
+    if (hw.serial1.is_present()) {
+        hw.serial1.configure(115_200, .eight, .none, .one);
+        ashet.drivers.install(&hw.serial1.driver);
+    }
+    if (hw.serial2.is_present()) {
+        hw.serial2.configure(115_200, .eight, .none, .one);
+        ashet.drivers.install(&hw.serial2.driver);
+    }
+    if (hw.serial3.is_present()) {
+        hw.serial3.configure(115_200, .eight, .none, .one);
+        ashet.drivers.install(&hw.serial3.driver);
+    }
 
     logger.info("debug serial port initialized", .{});
 
