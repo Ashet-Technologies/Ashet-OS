@@ -1,5 +1,4 @@
-//! Runs a configured QEMU process with separate Unix sockets for QMP and
-//! syslog. The syslog stream is recorded for artifacts and console assertions.
+//! Runs QEMU with separate Unix sockets for QMP, syslog, and optional RPC.
 
 const std = @import("std");
 const abi = @import("ashet-abi");
@@ -31,8 +30,10 @@ pub const Qemu = struct {
     socket_dir: []const u8,
     syslog_listener: net.Server,
     qmp_listener: net.Server,
+    serial_listener: ?net.Server,
     syslog: ?net.Stream = null,
     qmp_stream: ?net.Stream = null,
+    serial: ?net.Stream = null,
 
     console_drain: ?Io.Future(anyerror!void) = null,
     console_mutex: Io.Mutex = .init,
@@ -56,6 +57,7 @@ pub const Qemu = struct {
         profile: config.Config,
         run_dir: Io.Dir,
         scratch_path: []const u8,
+        enable_rpc: bool,
     ) !void {
         const console = run_dir.createFile(io, "console.log", .{ .read = true }) catch |err| {
             return diagnostics.path_error("create console log", "console.log", err);
@@ -82,7 +84,11 @@ pub const Qemu = struct {
         errdefer qmp.server.deinit(io);
         defer allocator.free(qmp.descriptor);
 
-        const args = try profile.argv(allocator, syslog.descriptor, qmp.descriptor);
+        var serial = if (enable_rpc and profile.has_rpc) try listen(io, allocator, socket_dir, "rpc") else null;
+        errdefer if (serial) |*listener| listener.server.deinit(io);
+        defer if (serial) |listener| allocator.free(listener.descriptor);
+
+        const args = try profile.argv(allocator, syslog.descriptor, qmp.descriptor, if (serial) |listener| listener.descriptor else null);
         defer allocator.free(args);
 
         const child = std.process.spawn(io, .{
@@ -104,6 +110,7 @@ pub const Qemu = struct {
             .socket_dir = socket_dir,
             .syslog_listener = syslog.server,
             .qmp_listener = qmp.server,
+            .serial_listener = if (serial) |listener| listener.server else null,
             .child = child,
         };
     }
@@ -120,6 +127,12 @@ pub const Qemu = struct {
         }
         if (self.qmp_stream) |stream| {
             stream.close(self.io);
+        }
+        if (self.serial) |stream| {
+            stream.close(self.io);
+        }
+        if (self.serial_listener) |*listener| {
+            listener.deinit(self.io);
         }
 
         self.syslog_listener.deinit(self.io);
@@ -165,6 +178,16 @@ pub const Qemu = struct {
 
         try self.timed(self.command_deadline(deadline), error.QmpTimeout, read_greeting, .{self});
         try self.request(.qmp_capabilities, .{}, deadline);
+        if (self.serial_listener) |*listener| {
+            try self.timed(deadline, error.RpcConnectTimeout, accept, .{ self, listener, &self.serial });
+        }
+    }
+
+    /// Transfers ownership of the connected serial stream to the RPC client.
+    pub fn take_serial(self: *Qemu) ?net.Stream {
+        const stream = self.serial;
+        self.serial = null;
+        return stream;
     }
 
     pub fn finish(self: *Qemu) !void {

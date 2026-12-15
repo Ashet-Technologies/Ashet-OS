@@ -18,6 +18,8 @@ pub const serial = struct {
     pub const ns16c550 = @import("serial/NS16C550.zig");
     pub const PL011 = @import("serial/PL011.zig");
     pub const RP2xxx = @import("serial/RP2xxx.zig");
+    pub const Host_TCP_Serial = @import("serial/Host_TCP_Serial.zig");
+    pub const Dummy_Serial = @import("serial/Dummy_Serial.zig");
 };
 
 pub const timer = struct {
@@ -47,6 +49,7 @@ pub const video = struct {
     pub const Externally_Managed_Output = @import("video/Externally_Managed_Output.zig");
     pub const Host_SDL_Output = @import("video/Host_SDL_Output.zig");
     pub const Host_SHM_Output = @import("video/Host_SHM_Output.zig");
+    pub const Host_TCP_Output = @import("video/Host_TCP_Output.zig");
     pub const ILI9488 = @import("video/ILI9488.zig");
     pub const HSTX_DVI = @import("video/HSTX_DVI.zig");
     pub const HSTX_DVI_2 = @import("video/HSTX_DVI_2.zig");
@@ -74,7 +77,7 @@ pub const input = struct {
     pub const Host_VNC_Input = @import("input/Host_VNC_Input.zig");
     pub const Host_SDL_Input = @import("input/Host_SDL_Input.zig");
     pub const Host_EvDev_Input = @import("input/Host_EvDev_Input.zig");
-    pub const Host_Pipe_Input = @import("input/Host_Pipe_Input.zig");
+    pub const Host_TCP_Input = @import("input/Host_TCP_Input.zig");
 
     pub const Generic_PS2_Device = @import("input/Generic_PS2_Device.zig");
     pub const PropIO_PS2_Device = @import("input/PropIO_PS2_Device.zig");
@@ -220,6 +223,7 @@ pub const DriverClass = enum {
     network,
     filesystem,
     i2c_device,
+    serial_device,
 };
 
 pub const DriverInterface = union(DriverClass) {
@@ -232,6 +236,7 @@ pub const DriverInterface = union(DriverClass) {
     network: NetworkInterface,
     filesystem: FileSystemDriver,
     i2c_device: I2C_Device,
+    serial_device: Serial_Device,
 };
 
 pub fn resolveDriver(comptime class: DriverClass, ptr: *ResolvedDriverInterface(class)) *Driver {
@@ -262,6 +267,7 @@ pub const SoundDevice = struct {
 };
 
 pub const I2C_Device = ashet.io.i2c.Device;
+pub const Serial_Device = ashet.io.serial.Device;
 
 pub const InputDevice = struct {
     pollFn: *const fn (*Driver) void,

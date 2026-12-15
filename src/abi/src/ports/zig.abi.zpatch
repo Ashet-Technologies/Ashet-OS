@@ -1,3 +1,21 @@
+<patch >
+const builtin = @import("builtin");
+const abi = @This();
+
+/// Calling convention for the Ashet ABI and its native tooling.
+pub const cc: std.lang.CallingConvention = switch (builtin.cpu.arch) {
+    .x86 => .{ .x86_stdcall = .{ .incoming_stack_alignment = 4 } },
+    .riscv32, .riscv32be => .{ .riscv32_ilp32 = .{ .incoming_stack_alignment = 16 } },
+    .arm, .armeb, .thumb, .thumbeb => .{ .arm_aapcs = .{ .incoming_stack_alignment = 8 } },
+    else => .c,
+};
+
+comptime {
+    if (builtin.os.tag == .ashetos) {
+        std.debug.assert(cc.eql(std.lang.CallingConvention.ashetos));
+    }
+}
+</patch>
 
 <patch SystemResource>
   /// Casts the resource into a concrete type. Fails, if the type does not match.

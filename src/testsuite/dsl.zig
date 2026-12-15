@@ -45,11 +45,34 @@ pub const Action = union(enum) {
     scroll: Delta,
     keymap: []const u8,
     type_text: []const TypeInput,
+    lua_load: []const u8,
+    lua_call: Lua_Call,
 
     screenshot: []const u8,
     assert_console: []const u8,
     barrier,
 };
+
+/// A global Lua function name and its string arguments.
+pub const Lua_Call = struct {
+    name: []const u8,
+    args: []const []const u8,
+};
+
+/// Reports whether the test needs a Lua state, including in nested blocks.
+pub fn uses_lua(statements: []const Statement) bool {
+    for (statements) |statement| {
+        switch (statement.action) {
+            .lua_load, .lua_call => return true,
+            .repeat => |block| {
+                if (uses_lua(block.body))
+                    return true;
+            },
+            else => {},
+        }
+    }
+    return false;
+}
 
 const Command = enum {
     wait,
@@ -57,6 +80,8 @@ const Command = enum {
     mouse,
     keymap,
     type,
+    @"lua-load",
+    @"lua-call",
     screenshot,
     assert,
     barrier,
@@ -154,6 +179,8 @@ pub const Parser = struct {
             .mouse => self.parse_mouse(),
             .keymap => .{ .keymap = (try self.word()).bytes },
             .type => .{ .type_text = try self.parse_type_inputs() },
+            .@"lua-load" => .{ .lua_load = try self.parse_lua_path() },
+            .@"lua-call" => .{ .lua_call = try self.parse_lua_call() },
             .screenshot => self.parse_screenshot(),
             .assert => self.parse_assertion(),
             .barrier => .barrier,
@@ -257,6 +284,26 @@ pub const Parser = struct {
 
         try validate_path(path.bytes);
         return .{ .screenshot = path.bytes };
+    }
+
+    fn parse_lua_path(self: *Parser) ![]const u8 {
+        const path = try self.take();
+        if ((path.kind != .word and path.kind != .string) or path.bytes.len == 0 or std.mem.indexOfScalar(u8, path.bytes, 0) != null)
+            return error.ExpectedPath;
+        return path.bytes;
+    }
+
+    fn parse_lua_call(self: *Parser) !Lua_Call {
+        const name = (try self.word()).bytes;
+        var args: std.ArrayList([]const u8) = .empty;
+        errdefer args.deinit(self.allocator);
+        while (!(try self.peek()).ends_statement()) {
+            const arg = try self.take();
+            if (arg.kind != .word and arg.kind != .string)
+                return error.ExpectedLuaArgument;
+            try args.append(self.allocator, arg.bytes);
+        }
+        return .{ .name = name, .args = args.items };
     }
 
     fn parse_assertion(self: *Parser) !Action {

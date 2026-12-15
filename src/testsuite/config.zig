@@ -2,11 +2,39 @@
 //! invoking a shell, and symbol paths are retained for diagnostic tooling.
 
 const std = @import("std");
-const protocol = @import("hosted_protocol.zig");
 
 pub const Driver = union(enum) {
     qemu,
-    hosted: protocol.ScreenSize,
+    hosted: Hosted,
+};
+
+pub const Hosted = struct {
+    os: Os,
+    size: ?ScreenSize,
+
+    pub const Os = enum { linux, windows, macos };
+    pub const LaunchMode = enum { native_linux, native_windows, wine };
+
+    pub fn launch_mode(self: Hosted, host_os: std.Target.Os.Tag) ?LaunchMode {
+        return switch (host_os) {
+            .linux => switch (self.os) {
+                .linux => .native_linux,
+                .windows => .wine,
+                .macos => null,
+            },
+            .windows => if (self.os == .windows) .native_windows else null,
+            else => null,
+        };
+    }
+};
+
+pub const ScreenSize = struct {
+    width: u16,
+    height: u16,
+
+    pub fn pixel_count(self: ScreenSize) usize {
+        return @as(usize, self.width) * self.height;
+    }
 };
 
 pub const Config = struct {
@@ -14,12 +42,15 @@ pub const Config = struct {
     executable: []const u8,
     args: []const Argument,
     symbols: std.StringHashMapUnmanaged([]const u8),
+    has_rpc: bool = false,
 
+    /// Builds the QEMU command line with the sockets selected for this run.
     pub fn argv(
         self: Config,
         allocator: std.mem.Allocator,
         syslog: []const u8,
         qmp: []const u8,
+        rpc: ?[]const u8,
     ) ![][]const u8 {
         const result = try allocator.alloc([]const u8, self.args.len + 1);
         result[0] = self.executable;
@@ -29,27 +60,53 @@ pub const Config = struct {
                 .literal => |word| word,
                 .syslog => syslog,
                 .qmp => qmp,
+                .rpc => rpc orelse "null",
             };
         }
 
         return result;
     }
 
-    pub fn hosted_argv(self: Config, allocator: std.mem.Allocator, screen_handle: usize) ![][]const u8 {
-        const size = self.driver.hosted;
-        const screen_arg = try std.fmt.allocPrint(allocator, "video;shm;{d};{d};{d}", .{
-            size.width, size.height, screen_handle,
-        });
-        errdefer allocator.free(screen_arg);
+    /// Builds hosted launch arguments and adds COM1 and COM2 for an RPC run.
+    pub fn hosted_argv(self: Config, allocator: std.mem.Allocator, mode: Hosted.LaunchMode, input_endpoint: std.Io.net.IpAddress, video_endpoint: std.Io.net.IpAddress, serial_port: ?u16) ![][]const u8 {
+        const wine = mode == .wine;
+        const prefix_len: usize = if (wine) 1 else 0;
+        const device_start = prefix_len + 1 + self.args.len;
+        const result = try allocator.alloc([]const u8, device_start + @as(usize, if (serial_port != null) 4 else 2));
+        errdefer allocator.free(result);
 
-        const result = try allocator.alloc([]const u8, self.args.len + 3);
-        result[0] = self.executable;
-        for (self.args, result[1..][0..self.args.len]) |arg, *slot| {
+        if (wine) result[0] = "wine";
+        result[prefix_len] = self.executable;
+        for (self.args, result[prefix_len + 1 ..][0..self.args.len]) |arg, *slot| {
             slot.* = arg.literal;
+            if (serial_port != null and (std.mem.startsWith(u8, arg.literal, "serial;") or std.mem.eql(u8, arg.literal, "serial")))
+                return error.ConflictingHostedSerialDevice;
         }
-        result[result.len - 2] = screen_arg;
-        result[result.len - 1] = "input;pipe;stdin";
+        const size = self.driver.hosted.size.?;
+        const input = try std.fmt.allocPrint(allocator, "input;tcp;{f}", .{Tcp_Endpoint{ .address = input_endpoint }});
+        errdefer allocator.free(input);
+        const video = try std.fmt.allocPrint(allocator, "video;tcp;{d};{d};{f}", .{
+            size.width, size.height, Tcp_Endpoint{ .address = video_endpoint },
+        });
+        errdefer allocator.free(video);
+        result[device_start..][0..2].* = .{ input, video };
+        if (serial_port) |port| {
+            result[device_start + 2] = "serial;dummy";
+            result[device_start + 3] = try std.fmt.allocPrint(allocator, "serial;tcp;127.0.0.1;{d}", .{port});
+        }
         return result;
+    }
+};
+
+const Tcp_Endpoint = struct {
+    address: std.Io.net.IpAddress,
+
+    /// Formats a numeric address and port as separate hosted arguments.
+    pub fn format(endpoint: Tcp_Endpoint, writer: *std.Io.Writer) std.Io.Writer.Error!void {
+        switch (endpoint.address) {
+            .ip4 => |ip| try writer.print("{d}.{d}.{d}.{d};{d}", .{ ip.bytes[0], ip.bytes[1], ip.bytes[2], ip.bytes[3], ip.port }),
+            .ip6 => |ip| try writer.print("{f};{d}", .{ std.Io.net.Ip6Address.Unresolved{ .bytes = ip.bytes, .interface_name = null }, ip.port }),
+        }
     }
 };
 
@@ -57,6 +114,7 @@ pub const Argument = union(enum) {
     literal: []const u8,
     syslog,
     qmp,
+    rpc,
 };
 
 const Section = enum { system, qemu, hosted, symbols };
@@ -95,10 +153,12 @@ const ParseState = struct {
     executable: ?[]const u8 = null,
     args: std.ArrayList(Argument) = .empty,
     symbols: std.StringHashMapUnmanaged([]const u8) = .empty,
-    screen_size: ?protocol.ScreenSize = null,
+    hosted_os: ?Hosted.Os = null,
+    screen_size: ?ScreenSize = null,
 
     has_syslog: bool = false,
     has_qmp: bool = false,
+    has_rpc: bool = false,
 
     fn read_line(self: *ParseState, allocator: std.mem.Allocator, line: []const u8) !void {
         if (line[0] == '[') {
@@ -182,6 +242,16 @@ const ParseState = struct {
             return;
         }
 
+        if (section == .hosted and std.mem.eql(u8, key, "os")) {
+            if (self.hosted_os != null) {
+                return error.DuplicateHostedOs;
+            }
+
+            const value = try words.single(allocator);
+            self.hosted_os = std.meta.stringToEnum(Hosted.Os, value) orelse return error.InvalidHostedOs;
+            return;
+        }
+
         if (section == .hosted and std.mem.eql(u8, key, "size")) {
             if (self.screen_size != null) {
                 return error.DuplicateScreenSize;
@@ -225,6 +295,15 @@ const ParseState = struct {
             self.has_qmp = true;
             return .qmp;
         }
+        if (std.mem.eql(u8, word, "$RPC")) {
+            if (section != .qemu)
+                return error.UnexpectedRpc;
+            if (self.has_rpc)
+                return error.DuplicateRpc;
+
+            self.has_rpc = true;
+            return .rpc;
+        }
 
         return .{ .literal = word };
     }
@@ -250,14 +329,20 @@ const ParseState = struct {
                 }
                 break :blk .qemu;
             },
-            .hosted => .{ .hosted = self.screen_size orelse return error.MissingScreenSize },
+            .hosted => blk: {
+                const os = self.hosted_os orelse .linux;
+                if (os != .macos and self.screen_size == null) {
+                    return error.MissingScreenSize;
+                }
+                break :blk .{ .hosted = .{ .os = os, .size = self.screen_size } };
+            },
         };
 
-        return .{ .driver = backend, .executable = executable, .args = self.args.items, .symbols = self.symbols };
+        return .{ .driver = backend, .executable = executable, .args = self.args.items, .symbols = self.symbols, .has_rpc = self.has_rpc };
     }
 };
 
-fn parse_screen_size(value: []const u8) !protocol.ScreenSize {
+fn parse_screen_size(value: []const u8) !ScreenSize {
     const split = std.mem.indexOfScalar(u8, value, 'x') orelse return error.InvalidScreenSize;
     const width_text = value[0..split];
     const height_text = value[split + 1 ..];
@@ -270,7 +355,12 @@ fn parse_screen_size(value: []const u8) !protocol.ScreenSize {
     }
     const width = std.fmt.parseInt(u16, width_text, 10) catch return error.InvalidScreenSize;
     const height = std.fmt.parseInt(u16, height_text, 10) catch return error.InvalidScreenSize;
-    return protocol.ScreenSize.init(width, height);
+    const size: ScreenSize = .{ .width = width, .height = height };
+    const max_dimension: u16 = @as(u16, std.math.maxInt(i16)) + 1;
+    if (width == 0 or height == 0 or width > max_dimension or height > max_dimension or size.pixel_count() > 64 * 1024 * 1024) {
+        return error.InvalidScreenSize;
+    }
+    return size;
 }
 
 const Words = struct {

@@ -11,7 +11,19 @@ pub const Evented = if (fiber.supported) switch (builtin.os.tag) {
     else => void,
 } else void; // context-switching code not implemented yet
 // @replace
+pub const Threaded = switch (builtin.os.tag) {
+    .ashetos => void,
+    .freestanding => void,
+    else => @import("Io/Threaded.zig"),
+};
 
+pub const fiber = @import("Io/fiber.zig");
+pub const Evented = if (fiber.supported) switch (builtin.os.tag) {
+    .linux => Uring,
+    .dragonfly, .freebsd, .netbsd, .openbsd => Kqueue,
+    .driverkit, .ios, .maccatalyst, .macos, .tvos, .visionos, .watchos => Dispatch,
+    else => void,
+} else void; // context-switching code not implemented yet
 // @end
 // @match
 test {

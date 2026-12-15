@@ -20,6 +20,23 @@ pub const machine_config = ashet.ports.MachineConfig{
 };
 
 fn initialize() !void {
+    // The ASHEX loader copies application code into linear memory.
+
+    // Make the linear memory executable, otherwise Windows execution
+    // will fail for applications:
+    const linear_memory = hosted.get_linear_memory_region();
+    var base: ?std.os.windows.PVOID = @ptrFromInt(linear_memory.base);
+    var length = linear_memory.length;
+    var old_protection: std.os.windows.PAGE = undefined;
+    const status = std.os.windows.ntdll.NtProtectVirtualMemory(
+        std.os.windows.GetCurrentProcess(),
+        &base,
+        &length,
+        .{ .EXECUTE_READWRITE = true },
+        &old_protection,
+    );
+    if (status != .SUCCESS) return std.os.windows.unexpectedStatus(status);
+
     try hosted.initialize(video_drivers);
 }
 

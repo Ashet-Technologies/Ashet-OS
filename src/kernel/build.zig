@@ -49,6 +49,7 @@ pub fn build(b: *std.Build) void {
     const libashetos_dep = b.dependency("libashetos", .{
         .target = platform_id,
     });
+    const zig_lib = libashetos_dep.namedLazyPath("zig-lib");
     const agp_dep = b.dependency("agp", .{});
     const agp_swrast_dep = b.dependency("agp_swrast", .{});
     const agp_tiled_rast_dep = b.dependency("agp_tiled_rast", .{});
@@ -238,6 +239,7 @@ pub fn build(b: *std.Build) void {
 
     const kernel_exe = b.addExecutable(.{
         .name = "kernel",
+        .zig_lib_dir = zig_lib,
         .root_module = b.createModule(.{
             .root_source_file = start_file,
             .target = kernel_target,
@@ -278,6 +280,10 @@ pub fn build(b: *std.Build) void {
     _ = platform_config;
 
     if (machine_id.is_hosted()) {
+        if (machine_id == .@"x86-hosted-windows") {
+            kernel_mod.linkSystemLibrary("ws2_32", .{ .use_pkg_config = .no });
+        }
+
         // kernel_mod.linkSystemLibrary("sdl2", .{
         //     .use_pkg_config = .force,
         //     .search_strategy = .mode_first,
@@ -354,6 +360,7 @@ pub fn build(b: *std.Build) void {
     {
         const test_exe = b.addTest(.{
             .root_module = kernel_mod,
+            .zig_lib_dir = zig_lib,
         });
 
         test_step.dependOn(&b.addRunArtifact(test_exe).step);

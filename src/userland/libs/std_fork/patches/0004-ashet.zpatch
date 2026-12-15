@@ -3,7 +3,7 @@ const std = @import("../std.zig");
 const builtin = @import("builtin");
 const root = @import("root");
 
-pub fn _start(ptr: ?*anyopaque) callconv(.c) u32 {
+pub fn _start(ptr: ?*anyopaque) callconv(.ashetos) u32 {
     _ = ptr;
 
     const res = @import("root").main();
@@ -266,4 +266,4 @@ fn write_log(log_level: LogLevel, message: []const u8) void {
     ashet_syscalls_process_debug_write_log(log_level, message.ptr, message.len);
 }
 
-extern fn ashet_syscalls_process_debug_write_log(log_level: LogLevel, message_ptr: [*]const u8, message_len: usize) callconv(.c) void;
+extern fn ashet_syscalls_process_debug_write_log(log_level: LogLevel, message_ptr: [*]const u8, message_len: usize) callconv(.ashetos) void;

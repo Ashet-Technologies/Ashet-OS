@@ -1,7 +1,6 @@
 //! Reverse lookup in Ashet's keyboard layouts for the DSL's quoted text.
 
 const std = @import("std");
-const ConfigFileIterator = @import("keymap-lines");
 
 const maps = std.StaticStringMap([]const u8).initComptime(.{
     .{ "de", @embedFile("layout-de") },
@@ -37,8 +36,9 @@ fn find_stroke(map: []const u8, text: []const u8) !struct { stroke: Stroke, len:
     var best_len: usize = 0;
     var best_modifiers: usize = 3;
 
-    var lines = ConfigFileIterator.init(map);
-    while (lines.next()) |tokens| {
+    var lines = std.mem.tokenizeAny(u8, map, "\r\n");
+    while (lines.next()) |line| {
+        var tokens = std.mem.tokenizeAny(u8, line, " \t");
         const directive = tokens.next() orelse continue;
         if (!std.mem.eql(u8, directive, "keymap")) {
             continue;

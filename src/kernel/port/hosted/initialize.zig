@@ -45,9 +45,33 @@ pub fn get_tick_count_ms() u64 {
     }
 }
 
+fn assertEndOfOptions(option: []const u8, iter: *std.mem.SplitIterator(u8, .scalar)) void {
+    if (iter.peek() == null)
+        return;
+    badKernelOption(option, "excess options: \"{f}\"", .{std.zig.fmtString(iter.rest())});
+}
+
 fn badKernelOption(option: []const u8, comptime reason: []const u8, args: anytype) noreturn {
     std.log.err("bad command line interface: component '{f}': " ++ reason, .{std.zig.fmtString(option)} ++ args);
     std.process.exit(1);
+}
+
+fn parse_tcp_endpoint(component: []const u8, iter: *std.mem.SplitIterator(u8, .scalar)) std.Io.net.IpAddress {
+    const ip = iter.next() orelse badKernelOption(component, "missing TCP IP address", .{});
+    const port_text = iter.next() orelse badKernelOption(component, "missing TCP port", .{});
+    if (iter.next() != null)
+        badKernelOption(component, "unexpected TCP endpoint argument", .{});
+
+    const port = std.fmt.parseInt(u16, port_text, 10) catch
+        badKernelOption(component, "invalid TCP port '{s}'", .{port_text});
+
+    const address = std.Io.net.IpAddress.parse(ip, port) catch
+        badKernelOption(component, "invalid numeric IP address '{s}'", .{ip});
+
+    if (address.getPort() == 0)
+        badKernelOption(component, "TCP port must be nonzero", .{});
+
+    return address;
 }
 
 var global_memory_arena = std.heap.ArenaAllocator.init(std.heap.page_allocator);
@@ -68,6 +92,7 @@ pub fn initialize(comptime video_drivers: std.StaticStringMap(VideoDriverCtor)) 
         "sdl",
         "avap-v1",
         "shm",
+        "tcp",
     };
 
     comptime for (shared_video_drivers) |dri| {
@@ -87,8 +112,8 @@ pub fn initialize(comptime video_drivers: std.StaticStringMap(VideoDriverCtor)) 
     ashet.drivers.install(&hw.systemClock.driver);
 
     var video_out_index: usize = 0;
+    var serial_index: u32 = 0;
     var any_sdl_output: bool = false;
-    var has_pipe_input = false;
 
     const cli = args_parser.parseForCurrentProcess(KernelOptions, process_init, .print) catch std.process.exit(1);
     kernel_options = cli.options;
@@ -98,7 +123,7 @@ pub fn initialize(comptime video_drivers: std.StaticStringMap(VideoDriverCtor)) 
         const component = iter.next().?; // first element does always exist
 
         if (std.mem.eql(u8, component, "drive")) {
-            // "drive:<image>:<rw|ro>"
+            // "drive;<image>;<rw|ro>"
             const disk_file = iter.next() orelse badKernelOption("drive", "missing file name", .{});
 
             const mode_str = iter.next() orelse "ro";
@@ -136,26 +161,41 @@ pub fn initialize(comptime video_drivers: std.StaticStringMap(VideoDriverCtor)) 
                 } else {
                     badKernelOption("input", "evdev is only supported on Linux", .{});
                 }
-            } else if (std.mem.eql(u8, device_type, "pipe")) {
-                const source = iter.next() orelse badKernelOption("input", "missing input source", .{});
-                if (!std.mem.eql(u8, source, "stdin") or iter.next() != null) {
-                    badKernelOption("input", "expected input;pipe;stdin", .{});
-                }
-                if (has_pipe_input) {
-                    badKernelOption("input", "stdin pipe is already installed", .{});
-                }
+            }
+            if (std.mem.eql(u8, device_type, "tcp")) {
+                const endpoint = parse_tcp_endpoint(component, &iter);
 
-                const input = try global_memory.create(ashet.drivers.input.Host_Pipe_Input);
-                input.init(io(), .stdin()) catch |err| {
-                    badKernelOption("input", "could not install stdin pipe: {t}", .{err});
+                const input = try global_memory.create(ashet.drivers.input.Host_TCP_Input);
+                input.init(io(), endpoint) catch |err| {
+                    badKernelOption("input", "could not connect TCP input to {f}: {t}", .{ endpoint, err });
                 };
                 ashet.drivers.install(&input.driver);
-                has_pipe_input = true;
             } else {
                 badKernelOption("input", "bad input device type '{s}'", .{device_type});
             }
+        } else if (std.mem.eql(u8, component, "serial")) {
+            const id: ashet.abi.io.serial.SerialPortID = @fromBackingInt(serial_index);
+            const device_type = iter.next() orelse badKernelOption(arg, "expected serial;dummy or serial;tcp;IP;PORT", .{});
+
+            if (std.mem.eql(u8, device_type, "dummy")) {
+                const driver = try global_memory.create(ashet.drivers.Driver);
+                driver.* = ashet.drivers.serial.Dummy_Serial.init(id);
+                ashet.drivers.install(driver);
+            } else if (std.mem.eql(u8, device_type, "tcp")) {
+                const endpoint = parse_tcp_endpoint(component, &iter);
+
+                const driver = try global_memory.create(ashet.drivers.serial.Host_TCP_Serial);
+                driver.* = ashet.drivers.serial.Host_TCP_Serial.init(io(), endpoint, id) catch |err| {
+                    badKernelOption(arg, "could not connect TCP serial to {f}: {t}", .{ endpoint, err });
+                };
+                ashet.drivers.install(&driver.driver);
+            } else {
+                badKernelOption(arg, "unknown serial device type '{s}'", .{device_type});
+            }
+
+            serial_index += 1;
         } else if (std.mem.eql(u8, component, "video")) {
-            // "video:<type>:<width>:<height>:<args>"
+            // "video;<type>;<width>;<height>;<args>"
             const device_type = iter.next() orelse badKernelOption("video", "missing video device type", .{});
 
             const res_x_str = iter.next() orelse badKernelOption("video", "missing horizontal resolution", .{});
@@ -166,8 +206,16 @@ pub fn initialize(comptime video_drivers: std.StaticStringMap(VideoDriverCtor)) 
 
             if (res_x == 0 or res_y == 0) badKernelOption("video", "resolution must be larger than zero", .{});
 
-            if (std.mem.eql(u8, device_type, "vnc")) {
-                // "video:vnc:<width>:<height>:<ip>:<port>"
+            if (std.mem.eql(u8, device_type, "tcp")) {
+                const endpoint = parse_tcp_endpoint(component, &iter);
+
+                const screen = try global_memory.create(ashet.drivers.video.Host_TCP_Output);
+                screen.init(io(), global_memory, res_x, res_y, endpoint) catch |err| {
+                    badKernelOption("video", "could not install {d}x{d} TCP screen at {f}: {t}", .{ res_x, res_y, endpoint, err });
+                };
+                ashet.drivers.install(&screen.output.driver);
+            } else if (std.mem.eql(u8, device_type, "vnc")) {
+                // "video;vnc;<width>;<height>;<ip>;<port>"
 
                 const address_str = iter.next() orelse badKernelOption("video", "missing vnc address", .{});
                 const port_str = iter.next() orelse badKernelOption("video", "missing vnc port", .{});
@@ -249,6 +297,8 @@ pub fn initialize(comptime video_drivers: std.StaticStringMap(VideoDriverCtor)) 
         } else {
             badKernelOption(component, "does not exist", .{});
         }
+
+        assertEndOfOptions(component, &iter);
     }
 
     if (sdl_enabled) {
@@ -295,7 +345,7 @@ fn display_from_sdl_window_id(id: u32) ?*SDL_Display {
     return SDL_Display.from_window(window);
 }
 
-fn handle_SDL_events(ptr: ?*anyopaque) callconv(.c) u32 {
+fn handle_SDL_events(ptr: ?*anyopaque) callconv(.ashetos) u32 {
     _ = ptr;
 
     while (true) {

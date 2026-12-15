@@ -15,6 +15,8 @@ const copy_slice = ashet.utils.copy_slice;
 comptime {
     // Force exports into existence:
     _ = exports;
+    const syscall_cc = @typeInfo(@TypeOf(exports.ashet_syscalls_resources_get_type)).@"fn".attrs.@"callconv";
+    std.debug.assert(syscall_cc.eql(abi.cc));
 }
 
 pub const exports = ashet_abi_v2_impl.create_exports(syscalls, callbacks);
@@ -1081,11 +1083,14 @@ pub const syscalls = struct {
     };
 
     pub const io = struct {
-        // pub const serial = struct {
-        //     pub fn enumerate()1 void {}
-        //     pub fn query_metadata() void {}
-        //     pub fn open() void {}
-        // };
+        pub const serial = struct {
+            pub fn open(id: abi.io.serial.SerialPortID) error{ NotFound, ResourceBusy, SystemResources }!abi.io.serial.SerialPort {
+                const port = try ashet.io.serial.SerialPort.open(id);
+                errdefer port.destroy();
+                const handle = try ashet.resources.add_to_process(get_current_process(), &port.system_resource);
+                return handle.unsafe_cast(.io_serial_serial_port);
+            }
+        };
 
         pub const i2c = struct {
             pub fn enumerate(list: ?[]ashet.abi.io.i2c.BusID) usize {

@@ -38,6 +38,18 @@ pub const FontInstance = union(enum) {
             inline else => |f| f.measureWidth(string),
         };
     }
+
+    pub fn measure_text_size(font: FontInstance, text: []const u8) Size {
+        const height_per_line = font.line_height();
+        var width: u16 = 0;
+        var height: u16 = 0;
+        var lines = std.mem.splitScalar(u8, text, '\n');
+        while (lines.next()) |line| {
+            width = @max(width, font.measure_width(line));
+            height += height_per_line;
+        }
+        return .new(width, height);
+    }
 };
 
 pub const BitmapFont = struct {

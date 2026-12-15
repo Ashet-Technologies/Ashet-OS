@@ -129,7 +129,7 @@ const Slot = struct {
         // TODO: Wakeup PS/2 thread
     }
 
-    fn work(dev_ptr: ?*anyopaque) callconv(.c) noreturn {
+    fn work(dev_ptr: ?*anyopaque) callconv(.ashetos) noreturn {
         const dev: *Slot = @ptrCast(@alignCast(dev_ptr.?));
 
         // spread the init sequence equally over a second, so we don't try to

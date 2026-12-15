@@ -816,7 +816,7 @@ const backplane = struct {
         logger.info("PropIO startup completed.", .{});
     }
 
-    fn process_propio_data(_: ?*anyopaque) callconv(.c) noreturn {
+    fn process_propio_data(_: ?*anyopaque) callconv(.ashetos) noreturn {
         var rx_frame_buf: [hw_alloc.cfg.propio_buffer_size]u8 = undefined;
 
         logger.info("PropIO worker ready.", .{});

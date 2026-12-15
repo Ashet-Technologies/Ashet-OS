@@ -22,6 +22,7 @@ pub const Theme = draw_lib.Theme;
 pub const draw = draw_lib;
 
 var theme: Theme = undefined;
+var measure_text: *const TextMeasurer = undefined;
 
 pub fn main() !void {
     return main_impl() catch |err| {
@@ -34,7 +35,7 @@ fn main_impl() !void {
 
     // TODO: Load theme from disk via common implementation shared between desktop server and
     //       widget server.
-    _ = try initialize_default_theme(ashet.graphics.get_system_font);
+    _ = try initialize_default_theme(ashet.graphics.get_system_font, ashet.graphics.measure_text_size);
 
     const button_type = try register_widget_type(Button);
     defer button_type.destroy_now();
@@ -58,8 +59,9 @@ fn main_impl() !void {
 }
 
 const FontLoader = fn ([]const u8) error{ Unexpected, FileNotFound, SystemResources }!ashet.graphics.Font;
+const TextMeasurer = fn (ashet.graphics.Font, []const u8) error{ Unexpected, InvalidHandle }!Size;
 
-pub fn initialize_default_theme(comptime get_system_font: FontLoader) !*const Theme {
+pub fn initialize_default_theme(comptime get_system_font: FontLoader, measure_text_size: *const TextMeasurer) !*const Theme {
     theme = .create_default(.{
         .hue = .purple,
         .saturation = 2,
@@ -70,6 +72,7 @@ pub fn initialize_default_theme(comptime get_system_font: FontLoader) !*const Th
         .title_font = try get_system_font("sans-6"),
         .widget_font = try get_system_font("mono-8"),
     });
+    measure_text = measure_text_size;
     return &theme;
 }
 
@@ -129,7 +132,7 @@ fn WidgetWrapper(comptime WidgetImpl: type) type {
             return try Dispatcher.control(&wrapper.impl, message);
         }
 
-        fn handle_event(widget_type: WidgetType, widget: Widget, event: *const WidgetEvent) callconv(.c) usize {
+        fn handle_event(widget_type: WidgetType, widget: Widget, event: *const WidgetEvent) callconv(ashet.abi.cc) usize {
             _ = widget_type;
 
             const data_ptr = ashet.abi.gui.get_widget_data(widget) catch |err| {
@@ -888,7 +891,7 @@ pub const ListBox = struct {
 
                 const stripped = rstrip(src_text);
 
-                const text_size = try ashet.graphics.measure_text_size(theme.item_font, stripped);
+                const text_size = try measure_text(theme.item_font, stripped);
 
                 if (selected) {
                     // TODO: Set proper "selected item" theme color
@@ -1164,7 +1167,7 @@ fn draw_aligned_text(
         horizontal: ashet.gui.widgets.Alignment,
     },
 ) !void {
-    const size = try ashet.graphics.measure_text_size(font, text);
+    const size = try measure_text(font, text);
     try cq.draw_text(
         .new(
             bounds.x + compute_align(options.horizontal, size.width, bounds.width),

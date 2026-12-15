@@ -260,7 +260,7 @@ pub fn dumpStats() void {
     }
 }
 
-fn networkThread(_: ?*anyopaque) callconv(.c) u32 {
+fn networkThread(_: ?*anyopaque) callconv(.ashetos) u32 {
     while (true) {
         var nics = ashet.drivers.enumerate(.network);
         while (nics.next()) |nic| {

@@ -7,6 +7,10 @@
 
 ENTRY(_start)
 
+/* Keep the compiler-rt guard even when unused sections are discarded. */
+EXTERN(zig_std_fork_guard)
+ASSERT(DEFINED(zig_std_fork_guard), "linked std fork against std compiler_rt")
+
 PHDRS {
     readonly   PT_LOAD     FLAGS (0x00000005); /* RX!W */
     readwrite  PT_LOAD     FLAGS (0x00000006); /* RW!X */

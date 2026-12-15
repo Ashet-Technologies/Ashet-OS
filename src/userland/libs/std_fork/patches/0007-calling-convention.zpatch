@@ -1,0 +1,25 @@
+// @file std/lang.zig
+
+// @match
+    /// This is an alias for the default C calling convention for this target.
+    /// Functions marked as `extern` or `export` are given this calling convention by default.
+    pub const c = builtin.target.cCallingConvention().?;
+// @replace
+    /// This is an alias for the default C calling convention for this target.
+    /// Functions marked as `extern` or `export` are given this calling convention by default.
+    pub const c = builtin.target.cCallingConvention().?;
+
+    // Ashet OS requires specific incoming stack alignments, as these may differ between 
+    // different host operating systems (e.g. x86 freestanding, windows or linux).
+    pub const x86_ashetos: CallingConvention = .{ .x86_stdcall = .{ .incoming_stack_alignment = 4 } };
+    pub const riscv32_ashetos: CallingConvention = .{ .riscv32_ilp32 = .{ .incoming_stack_alignment = 16 } };
+    pub const arm_ashetos: CallingConvention = .{ .arm_aapcs = .{ .incoming_stack_alignment = 8 } };
+
+    /// The AshetOS ABI calling convention for this CPU, including on hosted kernels.
+    pub const ashetos: CallingConvention = switch (builtin.cpu.arch) {
+        .x86 => .x86_ashetos,
+        .riscv32, .riscv32be => .riscv32_ashetos,
+        .arm, .armeb, .thumb, .thumbeb => .arm_ashetos,
+        else => @compileError("unsupported AshetOS CPU architecture: " ++ @tagName(builtin.cpu.arch)),
+    };
+// @end

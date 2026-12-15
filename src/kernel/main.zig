@@ -281,6 +281,7 @@ fn main_impl() !void {
         thread.detach();
     }
 
+    @setEvalBranchQuota(5000);
     syscalls.strace_enabled.remove(.process_debug_write_log);
     syscalls.strace_enabled.remove(.overlapped_await_completion);
     syscalls.strace_enabled.remove(.overlapped_await_completion_of);
@@ -299,7 +300,7 @@ fn main_impl() !void {
     log.warn("All threads stopped. System is now halting.", .{});
 }
 
-fn threaded_kernel_init_unchecked(_: ?*anyopaque) callconv(.c) u32 {
+fn threaded_kernel_init_unchecked(_: ?*anyopaque) callconv(.ashetos) u32 {
     threaded_kernel_init() catch |err| {
         std.log.err("failed to initialize kernel: {s}", .{@errorName(err)});
         if (@errorReturnTrace()) |trace|
@@ -343,12 +344,13 @@ fn threaded_kernel_init() !void {
 
 /// This function runs to keep certain kernel tasks alive and
 /// working.
-fn global_kernel_tick(_: ?*anyopaque) callconv(.c) u32 {
+fn global_kernel_tick(_: ?*anyopaque) callconv(.ashetos) u32 {
     while (true) {
         video.tick();
         input.tick();
         time.tick();
         io.i2c.tick();
+        io.serial.tick();
         scheduler.yield();
     }
 }

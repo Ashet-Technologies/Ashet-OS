@@ -85,7 +85,7 @@ fn get_tick_count_ms() u64 {
 
 fn initialize() !void {
     logger.info("initialize PL011 uart...", .{});
-    hw.uart = ashet.drivers.serial.PL011.init(0x0900_0000);
+    hw.uart = ashet.drivers.serial.PL011.init(0x0900_0000, @fromBackingInt(0), "COM1");
 
     logger.info("initialize PL031 rtc...", .{});
     hw.rtc = ashet.drivers.rtc.PL031.init(0x0901_0000);
@@ -102,10 +102,7 @@ fn initialize() !void {
 }
 
 fn debug_write(msg: []const u8) void {
-    const pl011: *volatile ashet.drivers.serial.PL011.Registers = @ptrFromInt(0x0900_0000);
-    for (msg) |c| {
-        pl011.DR = c;
-    }
+    ashet.drivers.serial.PL011.write_debug(0x0900_0000, msg);
 }
 
 extern const __machine_linmem_start: u8 align(4);

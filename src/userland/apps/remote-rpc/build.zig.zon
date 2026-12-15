@@ -1,0 +1,10 @@
+.{
+    .name = .remote_rpc,
+    .version = "0.1.0",
+    .fingerprint = 0xcf2c2d6ad2c37a54,
+    .paths = .{"."},
+    .dependencies = .{
+        .AshetOS = .{ .path = "../../libs/libAshetOS" },
+        .rpc = .{ .path = "../../../tools/remote-rpc" },
+    },
+}

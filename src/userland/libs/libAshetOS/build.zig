@@ -286,7 +286,8 @@ pub fn build(b: *std.Build) void {
     const ashet_target = maybe_ashet_target orelse return;
 
     const std_fork_dep = b.dependency("std_fork", .{});
-    b.addNamedLazyPath("zig-lib", std_fork_dep.namedLazyPath("lib"));
+    const zig_lib = std_fork_dep.namedLazyPath("lib");
+    b.addNamedLazyPath("zig-lib", zig_lib);
 
     // External tooling:
     const ashet_exe_tool = ashex_dep.artifact("ashet-exe");
@@ -351,11 +352,13 @@ pub fn build(b: *std.Build) void {
         .optimize = .fast,
         .target = target,
         .pic = true,
+        .imports = &.{.{ .name = "abi", .module = abi_dep.module("ashet-abi") }},
     });
     const debug_exe = b.addExecutable(.{
         .name = b.fmt("libAshetOS.{s}", .{@tagName(ashet_target)}),
         .root_module = debug_mod,
         .linkage = .static,
+        .zig_lib_dir = zig_lib,
     });
     debug_exe.pie = true;
     debug_exe.lto = .none;
@@ -383,16 +386,16 @@ pub fn build(b: *std.Build) void {
 
 fn get_optional_named_file(write_files: *std.Build.Step.WriteFile, sub_path: []const u8) ?std.Build.LazyPath {
     inline for (.{ write_files.embeds.items, write_files.copies.items }) |files| {
-    for (files) |file| {
-        const file_path = write_files.step.owner.graph.wip_configuration.stringSlice(file.sub_path);
-        if (path_eql(file_path, sub_path))
-            return .{
-                .generated = .{
-                    .index = write_files.generated_directory,
-                    .sub_path = file_path,
-                },
-            };
-    }
+        for (files) |file| {
+            const file_path = write_files.step.owner.graph.wip_configuration.stringSlice(file.sub_path);
+            if (path_eql(file_path, sub_path))
+                return .{
+                    .generated = .{
+                        .index = write_files.generated_directory,
+                        .sub_path = file_path,
+                    },
+                };
+        }
     }
     return null;
 }
@@ -407,10 +410,10 @@ fn get_named_file(write_files: *std.Build.Step.WriteFile, sub_path: []const u8) 
         write_files.step.name,
     });
     inline for (.{ write_files.embeds.items, write_files.copies.items }) |files| {
-    for (files) |file| {
-        const file_path = write_files.step.owner.graph.wip_configuration.stringSlice(file.sub_path);
-        std.debug.print("- '{s}'\n", .{file_path});
-    }
+        for (files) |file| {
+            const file_path = write_files.step.owner.graph.wip_configuration.stringSlice(file.sub_path);
+            std.debug.print("- '{s}'\n", .{file_path});
+        }
     }
     std.process.exit(1);
 }

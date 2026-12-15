@@ -7,12 +7,15 @@ pub fn build(b: *std.Build) void {
     const args = b.dependency("args", .{}).module("args");
     const zqmp = b.dependency("zqmp", .{}).module("zqmp");
     const abi = b.dependency("ashet_abi", .{}).module("ashet-abi");
+    const rpc = b.dependency("remote_rpc", .{ .target = target });
     const keymaps = keymap_module(b);
 
     const imports: []const std.Build.Module.Import = &.{
         .{ .name = "zqmp", .module = zqmp },
         .{ .name = "ashet-abi", .module = abi },
         .{ .name = "keymaps", .module = keymaps },
+        .{ .name = "remote-rpc-client", .module = rpc.module("remote-rpc-client") },
+        .{ .name = "remote-rpc-lua", .module = rpc.module("remote-rpc-lua") },
     };
 
     const executable = b.addExecutable(.{
@@ -38,12 +41,8 @@ pub fn build(b: *std.Build) void {
 
 // Embed the same layouts the guest uses so text translation tracks layout changes.
 fn keymap_module(b: *std.Build) *std.Build.Module {
-    const lines = b.createModule(.{
-        .root_source_file = b.path("../kernel/utils/ConfigFileIterator.zig"),
-    });
     const keymaps = b.createModule(.{
         .root_source_file = b.path("keymaps.zig"),
-        .imports = &.{.{ .name = "keymap-lines", .module = lines }},
     });
 
     keymaps.addAnonymousImport("layout-de", .{ .root_source_file = b.path("../kernel/data/keyboard/layouts/de") });

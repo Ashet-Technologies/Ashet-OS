@@ -294,6 +294,7 @@ pub const Document = struct {
     constants: []const Constant,
 
     types: []const Type,
+    type_placements: []const MemoryPlacement,
 
     pub fn get_struct(doc: *const Document, idx: StructIndex) *const Struct {
         return &doc.structs[@intFromEnum(idx)];
@@ -322,6 +323,22 @@ pub const Document = struct {
     pub fn get_type(doc: *const Document, idx: TypeIndex) *const Type {
         return &doc.types[@intFromEnum(idx)];
     }
+    pub fn get_type_placement(doc: *const Document, idx: TypeIndex) MemoryPlacement {
+        return doc.type_placements[@backingInt(idx)];
+    }
+};
+
+/// The ABI uses the RV32 layout on every target.
+pub const pointer_size = 4;
+
+/// Sizes, alignments, and offsets are expressed in bytes.
+pub const MemoryPlacement = struct {
+    size: u64,
+    alignment: u64,
+
+    pub fn scalar(size: u64) MemoryPlacement {
+        return .{ .size = size, .alignment = @max(1, size) };
+    }
 };
 
 pub const StructIndex = GenericIndex(Struct, "structs");
@@ -342,8 +359,8 @@ pub const Declaration = struct {
 
     pub const Data = union(enum) {
         namespace: void,
-        @"struct": StructIndex,
-        @"union": UnionIndex,
+        @"struct": TypeIndex, // .types[] == .@"struct"
+        @"union": TypeIndex, // .types[] == .@"union"
         @"enum": EnumerationIndex,
         bitstruct: BitStructIndex,
         syscall: SystemCallIndex,
@@ -367,7 +384,7 @@ pub const Type = union(enum) {
     external: ExternalType,
 
     typedef: TypeDefition,
-    alias: TypeIndex, // used to indirect into .typedef
+    alias: TypeIndex, // Reference to a declared type's entry.
 
     optional: TypeIndex,
     array: ArrayType,
@@ -461,6 +478,8 @@ pub const Type = union(enum) {
 };
 
 pub const MagicType = struct {
+    docs: DocComment,
+    full_qualified_name: FQN,
     kind: Kind,
     size: Size,
 
@@ -486,6 +505,7 @@ pub const UnknownNamedType = struct {
 pub const DataPointer = struct {
     child: TypeIndex,
     is_const: bool,
+    /// Alignment of the pointee. Analysis fills in the default from the child type.
     alignment: ?u64,
     size: PointerSize,
 };
@@ -560,6 +580,8 @@ pub const StructField = struct {
     type: TypeIndex,
     default: ?Value,
     role: StructFieldRole,
+    /// Byte offset in the native struct or union.
+    offset: ?u64 = null,
 };
 
 pub const StructFieldRole = union(enum) {
@@ -606,6 +628,26 @@ pub const GenericCall = struct {
     native_outputs: []const Parameter,
 
     errors: []const Error,
+    native_props: ?NativeCallProps = null,
+    arc_layout: ?ARC_Layout = null,
+
+    pub const error_code_type: StandardType = .u16;
+};
+
+/// Native parameter storage for async calls.
+pub const NativeCallProps = struct {
+    inputs_placement: MemoryPlacement,
+    outputs_placement: MemoryPlacement,
+};
+
+/// The full async request layout is available when overlapped.ARC is defined.
+pub const ARC_Layout = struct {
+    placement: MemoryPlacement,
+    arc_header: TypeIndex,
+    arc_offset: u64,
+    inputs_offset: u64,
+    outputs_offset: u64,
+    error_code_offset: u64,
 };
 
 pub const Parameter = struct {
@@ -615,6 +657,8 @@ pub const Parameter = struct {
     default: ?Value,
 
     role: ParameterRole,
+    /// Byte offset in the native Inputs or Outputs struct of an async call.
+    offset: ?u64 = null,
 };
 
 pub const ParameterRole = union(enum) {
@@ -757,6 +801,13 @@ pub const StandardType = enum {
 
     f32,
     f64,
+
+    pub fn abi_placement(st: StandardType) MemoryPlacement {
+        return switch (st) {
+            .str, .bytestr, .bytebuf => .{ .size = 2 * pointer_size, .alignment = pointer_size },
+            else => .scalar(st.size_in_bytes(pointer_size)),
+        };
+    }
 
     pub fn size_in_bytes(st: StandardType, ptrsize: u8) u8 {
         return switch (st) {

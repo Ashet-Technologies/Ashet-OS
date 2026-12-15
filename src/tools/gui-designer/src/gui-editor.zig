@@ -58,8 +58,14 @@ const AbmHeader = extern struct {
     }
 };
 
-const preview_sans_6_font: ashet.graphics.Font = embed_preview_font(@embedFile("sans-6.font"), .{});
-const preview_mono_8_font: ashet.graphics.Font = embed_preview_font(@embedFile("mono-8.font"), .{});
+const preview_fonts = [_]struct {
+    id: u32,
+    name: []const u8,
+    instance: agp_swrast.fonts.FontInstance,
+}{
+    .{ .id = 1, .name = "sans-6", .instance = embed_preview_font(@embedFile("sans-6.font")) },
+    .{ .id = 2, .name = "mono-8", .instance = embed_preview_font(@embedFile("mono-8.font")) },
+};
 
 const preview_palette = blk: {
     @setEvalBranchQuota(8192);
@@ -215,7 +221,7 @@ pub fn main(init: std.process.Init) !u8 {
     const metadata = try model.load_metadata(allocator, @embedFile("widget-classes.json"));
     defer metadata.deinit();
 
-    const preview_theme = try standard_widgets.initialize_default_theme(load_preview_font);
+    const preview_theme = try standard_widgets.initialize_default_theme(load_preview_font, measure_preview_text);
 
     var document: Document = .{
         .allocator = allocator,
@@ -1475,30 +1481,29 @@ fn preview_window_title(window: *const Window) []const u8 {
     return if (title.len > 0) title else "Preview";
 }
 
-fn embed_preview_font(data: []const u8, hint: agp_swrast.fonts.FontHint) ashet.graphics.Font {
+fn embed_preview_font(data: []const u8) agp_swrast.fonts.FontInstance {
     @setEvalBranchQuota(10_000);
-    return @ptrCast(@constCast(&(agp_swrast.fonts.FontInstance.load(data, hint) catch unreachable)));
+    return agp_swrast.fonts.FontInstance.load(data, .{}) catch unreachable;
 }
 
 fn load_preview_font(name: []const u8) error{ Unexpected, FileNotFound, SystemResources }!ashet.graphics.Font {
-    if (std.mem.eql(u8, name, "sans-6"))
-        return preview_sans_6_font;
-    if (std.mem.eql(u8, name, "mono-8"))
-        return preview_mono_8_font;
-
+    for (preview_fonts) |font| {
+        if (std.mem.eql(u8, name, font.name)) return agp.handle_from_bits(agp.Font, font.id);
+    }
     return error.FileNotFound;
 }
 
-/// Mock implementation of the system call for Ashet OS font measurement:
-export fn ashet_syscalls_draw_measure_text_size(font_ptr: ashet.abi.Font, text_ptr: [*]const u8, text_len: usize, size: *Size) callconv(.c) u16 {
-    const text = text_ptr[0..text_len];
-    const font: *const agp_swrast.fonts.FontInstance = @ptrCast(@alignCast(font_ptr));
+fn preview_font_instance(handle: agp.Font) ?*const agp_swrast.fonts.FontInstance {
+    const id = agp.handle_bits(handle);
+    for (&preview_fonts) |*font| {
+        if (font.id == id) return &font.instance;
+    }
+    return null;
+}
 
-    const width = font.measure_width(text);
-
-    size.* = .new(width, font.line_height());
-
-    return 0;
+fn measure_preview_text(handle: agp.Font, text: []const u8) error{InvalidHandle}!Size {
+    const font = preview_font_instance(handle) orelse return error.InvalidHandle;
+    return font.measure_text_size(text);
 }
 
 fn render_preview_widget(editor: *Editor, queue: *CommandQueue, widget: Widget, bounds: Rectangle) !void {
@@ -1570,7 +1575,7 @@ fn encode_preview_widget(queue: *CommandQueue, preview_theme: *const PreviewThem
         const ListBoxData = struct {
             var buffer: [64]u8 = undefined;
 
-            fn get_item(_: ?*anyopaque, index: usize, item: *standard_widgets.ListBox.Item) callconv(.c) void {
+            fn get_item(_: ?*anyopaque, index: usize, item: *standard_widgets.ListBox.Item) callconv(ashet.abi.cc) void {
                 item.* = .new(
                     std.fmt.bufPrint(&buffer, "Item {}", .{index}) catch "Item ???",
                 );
@@ -1741,10 +1746,7 @@ fn rasterize_preview_queue(allocator: std.mem.Allocator, command_stream: []const
 }
 
 fn resolve_preview_font(_: *anyopaque, font: agp.Font) ?*const agp_swrast.fonts.FontInstance {
-    if (@intFromPtr(font) == 0)
-        return null;
-
-    return @ptrCast(@alignCast(font));
+    return preview_font_instance(font);
 }
 
 fn resolve_preview_framebuffer(_: *anyopaque, _: agp.Framebuffer) ?agp_swrast.Image {

@@ -1,0 +1,14 @@
+.{
+    .name = .remote_rpc_tools,
+    .version = "0.1.0",
+    .fingerprint = 0x80eb34998cd472a9,
+    .paths = .{"."},
+    .dependencies = .{
+        .abi = .{ .path = "../../abi" },
+        .lua = .{ .path = "../../../vendor/lua", .lazy = true },
+        .serial = .{
+            .url = "git+https://github.com/ZigEmbeddedGroup/serial.git#25b58d0ea62f7bfc33e6c147c1c02193a50c65fb",
+            .hash = "serial-0.0.1-PoeRzD66AACCQUHzsIssi6bOcEtnQFPebT6WLvno0I_p",
+        },
+    },
+}
