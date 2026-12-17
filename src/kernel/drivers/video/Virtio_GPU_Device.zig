@@ -6,16 +6,14 @@ const virtio = @import("virtio");
 const Virtio_GPU_Device = @This();
 const Color = ashet.abi.Color;
 const Resolution = ashet.abi.Size;
+const Rectangle = ashet.abi.Rectangle;
 const Driver = ashet.drivers.Driver;
 
 const max_width = 800;
 const max_height = 600;
 
-backing_buffer: [max_width * max_height]Color align(ashet.memory.page_size) = undefined,
-
 gpu: GPU,
 
-graphics_resized: bool, // TODO(gpu_support): Drop this, and compute the border once at the start
 graphics_width: u16,
 graphics_height: u16,
 
@@ -38,26 +36,20 @@ pub fn init(allocator: std.mem.Allocator, index: usize, regs: *volatile virtio.C
 
     vd.* = Virtio_GPU_Device{
         .gpu = .{},
-        .graphics_resized = true,
         .graphics_width = undefined,
         .graphics_height = undefined,
     };
 
     try vd.gpu.initialize(allocator, regs);
+
     vd.graphics_width = @intCast(@min(max_width, vd.gpu.fb_width));
     vd.graphics_height = @intCast(@min(max_height, vd.gpu.fb_height));
 
-    @memset(&vd.backing_buffer, ashet.video.defaults.border_color);
-
-    ashet.video.load_splash_screen(.{
-        .base = &vd.backing_buffer,
-        .width = vd.graphics_width,
-        .height = vd.graphics_height,
-        .stride = vd.graphics_width,
-    });
-
     logger.info("write initial flush", .{});
-    vd.flush();
+
+    // The GPU was successfully initialized, so present a single default-colored image:
+    @memset(vd.gpu.fb_mem, vd.pal(ashet.video.defaults.border_color));
+    vd.gpu.flushFramebuffer(null, true);
 
     return vd;
 }
@@ -76,10 +68,13 @@ const palette_lut: [256]u32 = blk: {
 
 inline fn pal(vd: *Virtio_GPU_Device, color: Color) u32 {
     _ = vd;
-
     @setRuntimeSafety(false);
     return palette_lut[color.to_u8()];
-    // return @backingInt(color.to_abgr8888());
+}
+
+fn generic_pal(_: ?*anyopaque, color: Color) u32 {
+    @setRuntimeSafety(false);
+    return palette_lut[color.to_u8()];
 }
 
 fn begin_write_pixels(
@@ -95,13 +90,13 @@ fn begin_write_pixels(
     // TODO(gpu_support): We can refactor this to directly convert the pixels into the expected virtio GPU format.
 
     ashet.video.utils.copy_pixels(
-        Color,
+        u32,
         .{
             .dst_buffer = .{
-                .data = &vd.backing_buffer,
-                .width = vd.graphics_width,
-                .height = vd.graphics_height,
-                .stride = vd.graphics_width,
+                .data = vd.gpu.fb_mem.ptr,
+                .width = vd.gpu.fb_width,
+                .height = vd.gpu.fb_height,
+                .stride = vd.gpu.fb_width,
             },
             .dst_pos = .{
                 .x = @intCast(rectangle.x),
@@ -114,12 +109,12 @@ fn begin_write_pixels(
                 .stride = stride,
             },
         },
-        null,
+        generic_pal,
     );
 
     switch (mode) {
-        .immediate, .vblank => vd.flush(),
-        .dont_care => {},
+        .immediate, .vblank => vd.gpu.flushFramebuffer(rectangle, true),
+        .dont_care => vd.gpu.flushFramebuffer(rectangle, false),
     }
 
     return call.finalize(ashet.abi.video.WritePixels, .{});
@@ -134,79 +129,6 @@ fn get_properties(driver: *Driver) ashet.video.DeviceProperties {
         },
         .buffer_support = .none,
     };
-}
-
-// var flush_limit: u64 = 0;
-// var flush_count: u64 = 0;
-
-/// baseline,Debug:  debug(platform-virt): frame flush time: 132914953 cycles, avg 158259348 cycles
-/// inline,Debug:    debug(platform-virt): frame flush time: 119970714 cycles, avg 102176562 cycles
-/// noclear,Debug:   debug(platform-virt): frame flush time:  50613156 cycles, avg  56891973 cycles
-/// opticlear,Debug: debug(platform-virt): frame flush time:  48036765 cycles, avg  53044756 cycles
-/// correct,Debug:   debug(platform-virt): frame flush time:  50813279 cycles, avg  51812661 cycles
-/// no_mul,Debug:    debug(platform-virt): frame flush time:  38071785 cycles, avg  41297847 cycles
-/// no_runsaf,Debug: debug(platform-virt): frame flush time:  36532901 cycles, avg  41069180 cycles
-/// no safety,Debug: debug(platform-virt): frame flush time:  35441413 cycles, avg  35434932 cycles
-fn flush(vd: *Virtio_GPU_Device) void {
-    @setRuntimeSafety(false);
-    // const flush_time_start = readHwCounter();
-
-    const dx = (vd.gpu.fb_width - vd.graphics_width) / 2;
-    const dy = (vd.gpu.fb_height - vd.graphics_height) / 2;
-
-    if (vd.graphics_resized) {
-        vd.graphics_resized = false;
-
-        const border_value = vd.pal(ashet.video.defaults.border_color);
-
-        const limit = vd.gpu.fb_width * vd.gpu.fb_height;
-
-        var row_addr = vd.gpu.fb_mem.ptr;
-
-        @memset(row_addr[0 .. vd.gpu.fb_width * dy], border_value);
-        @memset(row_addr[vd.gpu.fb_width * (dy + vd.graphics_height) .. limit], border_value);
-
-        var y: usize = 0;
-        row_addr += vd.gpu.fb_width * dy;
-        while (y < vd.graphics_height) : (y += 1) {
-            @memset(row_addr[0..dx], border_value);
-            @memset(row_addr[dx + vd.graphics_width .. vd.gpu.fb_width], border_value);
-            row_addr += vd.gpu.fb_width;
-        }
-    }
-
-    const pixel_count = @as(usize, vd.graphics_width) * @as(usize, vd.graphics_height);
-
-    {
-        var row = vd.gpu.fb_mem.ptr + vd.gpu.fb_width * dy + dx;
-        var ind: usize = 0;
-
-        var x: usize = 0;
-        var y: usize = 0;
-
-        for (vd.backing_buffer[0..pixel_count]) |color| {
-            row[ind] = vd.pal(color);
-            ind += 1;
-
-            x += 1;
-            if (x == vd.graphics_width) {
-                x = 0;
-                ind = 0;
-                row += vd.gpu.fb_width;
-                y += 1;
-            }
-        }
-    }
-
-    vd.gpu.flushFramebuffer(0, 0, 0, 0);
-
-    // const flush_time_end = readHwCounter();
-    // const flush_time = flush_time_end -| flush_time_start;
-
-    // flush_limit += flush_time;
-    // flush_count += 1;
-
-    // logger.debug("frame flush time: {} cycles, avg {} cycles", .{ flush_time, flush_limit / flush_count });
 }
 
 const GPU = struct {
@@ -287,33 +209,6 @@ const GPU = struct {
 
         logger.info("gpu ready with {}x{} @ {*}", .{ gpu.fb_width, gpu.fb_height, gpu.fb_mem });
     }
-
-    fn showTestPattern(gpu: *GPU) void {
-        for (gpu.fb_mem, 0..) |*item, i| {
-            const x = i % gpu.fb_width;
-            const y = i / gpu.fb_width;
-
-            const color = (x / 32 + y / 32) % 3;
-
-            const lut = [3]u32{
-                0x000000FF,
-                0x0000FF00,
-                0x00FF0000,
-            };
-
-            const white = ((x % 32) < 16) != ((y % 32) < 16);
-
-            item.* = if (white) lut[color] else 0x0000_0000;
-        }
-
-        try flushFramebuffer(0, 0, 0, 0);
-    }
-
-    // static bool need_cursor_updates(void)
-    // {
-    //     return !platform_funcs.has_absolute_pointing_device ||
-    //         !platform_funcs.has_absolute_pointing_device();
-    // }
 
     fn execCommand(gpu: *GPU) !void {
         gpu.vq.pushDescriptor(virtio.gpu.GPUCommand, &gpu.gpu_command, .read, true, false);
@@ -408,9 +303,11 @@ const GPU = struct {
         return frame_backing;
     }
 
-    fn flushFramebuffer(gpu: *GPU, x: u32, y: u32, req_width: u32, req_height: u32) void {
-        const width = if (req_width <= 0) gpu.fb_width else req_width;
-        const height = if (req_height <= 0) gpu.fb_height else req_height;
+    fn flushFramebuffer(gpu: *GPU, rectangle: ?Rectangle, flush: bool) void {
+        const x: u32 = @intCast(@max(0, if (rectangle) |rect| rect.x else 0));
+        const y: u32 = @intCast(@max(0, if (rectangle) |rect| rect.y else 0));
+        const width: u32 = if (rectangle) |rect| rect.width else gpu.fb_width;
+        const height: u32 = if (rectangle) |rect| rect.height else gpu.fb_height;
 
         gpu.vq.waitSettled();
 
@@ -424,13 +321,12 @@ const GPU = struct {
             .offset = y * calcStrideBytes(gpu.fb_width, 32) + x * 4,
             .resource_id = @backingInt(ResourceId.framebuffer),
         };
-
         gpu.gpu_command2.res_flush = .{
             .r = .{
-                .x = x,
-                .y = y,
-                .width = width,
-                .height = height,
+                .x = 0,
+                .y = 0,
+                .width = gpu.fb_width,
+                .height = gpu.fb_height,
             },
             .resource_id = @backingInt(ResourceId.framebuffer),
         };
@@ -438,107 +334,14 @@ const GPU = struct {
         gpu.vq.pushDescriptor(virtio.gpu.GPUCommand, &gpu.gpu_command, .read, true, false);
         gpu.vq.pushDescriptor(virtio.gpu.Response, &gpu.gpu_response, .write, false, true);
 
-        gpu.vq.pushDescriptor(virtio.gpu.GPUCommand, &gpu.gpu_command2, .read, true, false);
+        if (flush) {
+            gpu.vq.pushDescriptor(virtio.gpu.GPUCommand, &gpu.gpu_command2, .read, true, false);
 
-        // We don't care about the result anyway, might as well just
-        // overwrite the previous one
-        gpu.vq.pushDescriptor(virtio.gpu.Response, &gpu.gpu_response, .write, false, true);
+            // We don't care about the result anyway, might as well just
+            // overwrite the previous one
+            gpu.vq.pushDescriptor(virtio.gpu.Response, &gpu.gpu_response, .write, false, true);
+        }
 
         gpu.vq.exec();
     }
-
-    // static bool setup_cursor(uint32_t *data, int width, int height,
-    //                          int hot_x, int hot_y)
-    // {
-    //     static bool already_defined;
-    //     if (already_defined) {
-    //         return false;
-    //     }
-    //     already_defined = true;
-
-    //     if (width > CURSOR_W || height > CURSOR_H) {
-    //         return false;
-    //     }
-
-    //     if (!create_2d_resource(RESOURCE_CURSOR, VIRTIO_GPU_FORMAT_B8G8R8A8_UNORM,
-    //                             CURSOR_W, CURSOR_H))
-    //     {
-    //         return false;
-    //     }
-
-    //     size_t stride = CALC_STRIDE(CURSOR_W, 32);
-    //     static uint32_t cursor_data[(CALC_STRIDE(CURSOR_W, 32) * CURSOR_H) /
-    //                                 sizeof(uint32_t)];
-    //     for (int y = 0; y < height; y++) {
-    //         memcpy(cursor_data + y * stride / sizeof(uint32_t), data + y * width,
-    //                width * sizeof(uint32_t));
-    //     }
-
-    //     if (!resource_attach_backing(RESOURCE_CURSOR, (uintptr_t)cursor_data,
-    //                                  height * stride))
-    //     {
-    //         return false;
-    //     }
-
-    //     vq_wait_settled(&vq);
-
-    //     gpu_command.transfer_to_host_2d = (struct VirtIOGPUTransferToHost2D){
-    //         .hdr = {
-    //             .type = VIRTIO_GPU_CMD_TRANSFER_TO_HOST_2D,
-    //         },
-    //         .r = {
-    //             .width = CURSOR_W,
-    //             .height = CURSOR_H,
-    //         },
-    //         .resource_id = RESOURCE_CURSOR,
-    //     };
-
-    //     if (!exec_command()) {
-    //         return false;
-    //     }
-
-    //     vq_wait_settled(&cursor_vq);
-
-    //     int desc_i = cursor_vq.avail_i++ % QUEUE_SIZE;
-    //     cursor_commands[desc_i] = (struct VirtIOGPUCursorCommand){
-    //         .hdr = {
-    //             .type = VIRTIO_GPU_CMD_UPDATE_CURSOR,
-    //         },
-    //         .pos = {
-    //             .scanout_id = 0,
-    //         },
-    //         .resource_id = RESOURCE_CURSOR,
-    //         .hot_x = hot_x,
-    //         .hot_y = hot_y,
-    //     };
-
-    //     vq_exec(&cursor_vq);
-
-    //     return true;
-    // }
-
-    // static void move_cursor(int x, int y)
-    // {
-    //     vq_wait_settled(&cursor_vq);
-
-    //     int desc_i = cursor_vq.avail_i++ % QUEUE_SIZE;
-    //     cursor_commands[desc_i] = (struct VirtIOGPUCursorCommand){
-    //         .hdr = {
-    //             .type = VIRTIO_GPU_CMD_MOVE_CURSOR,
-    //         },
-    //         .pos = {
-    //             .scanout_id = 0,
-    //             .x = x,
-    //             .y = y,
-    //         },
-    //         // I leave it up to you whether the "spec" (the documentation
-    //         // in the reference header) or qemu's implementation is buggy,
-    //         // but the latter definitely requires this ID even when just
-    //         // moving the cursor
-    //         .resource_id = RESOURCE_CURSOR,
-    //     };
-
-    //     vq_exec(&cursor_vq);
-    // }
-
 };
