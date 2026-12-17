@@ -103,6 +103,7 @@ pub const log_levels = struct {
     pub var nested_i2c_device: LogLevel = .debug;
 
     pub var generic_ps2: LogLevel = .info;
+    pub var ashet_fb: LogLevel = .info;
 
     pub var ds1306: LogLevel = .info;
 
@@ -280,6 +281,7 @@ fn main_impl() !void {
         thread.detach();
     }
 
+    @setEvalBranchQuota(5000);
     syscalls.strace_enabled.remove(.process_debug_write_log);
     syscalls.strace_enabled.remove(.overlapped_await_completion);
     syscalls.strace_enabled.remove(.overlapped_await_completion_of);

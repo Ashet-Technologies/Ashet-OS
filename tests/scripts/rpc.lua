@@ -82,10 +82,10 @@ function check_buffers()
     assert(ashet.fs.find_filesystem(rpc.slice(bytes, 2, 4)) == ashet.fs.find_filesystem("SYS"))
     fails_with("WrongBufferType", function() ashet.fs.find_filesystem(rpc.Buffer(rpc.i8, 3)) end)
 
-    local ids = rpc.Buffer(ashet.VideoOutputID, 1)
-    ids[1] = enum.from_value(ashet.VideoOutputID, 255)
+    local ids = rpc.Buffer(ashet.video.VideoOutputID, 1)
+    ids[1] = enum.from_value(ashet.video.VideoOutputID, 255)
     assert(ashet.video.enumerate(ids) == 1)
-    assert(ids[1] == ashet.VideoOutputID.primary)
+    assert(ids[1] == ashet.video.VideoOutputID.primary)
 
     local notify = enum.from_value(ashet.gui.WidgetNotifyID, 0)
     local params = rpc.Buffer(rpc.usize, 5)

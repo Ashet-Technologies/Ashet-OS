@@ -6,24 +6,17 @@ const TcpStream = @import("../../port/hosted/tcp.zig").Stream;
 
 const Io = std.Io;
 const Color = ashet.abi.Color;
+const Rectangle = ashet.abi.Rectangle;
+const PresentMode = ashet.abi.video.PresentMode;
 const Driver = ashet.drivers.Driver;
-const Output = @This();
+const Externally_Managed_Output = ashet.drivers.video.Externally_Managed_Output;
+const Hosted_TCP_Output = @This();
 
 stream: TcpStream,
-width: u16,
-height: u16,
-framebuffer: []align(ashet.memory.page_size) Color,
-
-driver: Driver = .{
-    .name = "Hosted TCP Screen",
-    .class = .{ .video = .{
-        .get_properties_fn = get_properties,
-        .flush_fn = flush,
-    } },
-},
+output: Externally_Managed_Output,
 
 /// Connects the display and allocates its framebuffer.
-pub fn init(output: *Output, io: Io, allocator: std.mem.Allocator, width: u16, height: u16, endpoint: Io.net.IpAddress) !void {
+pub fn init(output: *Hosted_TCP_Output, io: Io, allocator: std.mem.Allocator, width: u16, height: u16, endpoint: Io.net.IpAddress) !void {
     const pixel_count = @as(usize, width) * height;
     const max_dimension: u16 = @as(u16, std.math.maxInt(i16)) + 1;
     if (width == 0 or height == 0 or width > max_dimension or height > max_dimension or pixel_count > 64 * 1024 * 1024) {
@@ -38,14 +31,20 @@ pub fn init(output: *Output, io: Io, allocator: std.mem.Allocator, width: u16, h
 
     output.* = .{
         .stream = stream,
-        .width = width,
-        .height = height,
-        .framebuffer = framebuffer,
+        .output = try Externally_Managed_Output.init(
+            "Hosted TCP Remote Screen",
+            width,
+            height,
+            present,
+            output,
+            .allocate,
+            false,
+        ),
     };
 }
 
 fn get_properties(driver: *Driver) ashet.video.DeviceProperties {
-    const output: *Output = @fieldParentPtr("driver", driver);
+    const output: *Hosted_TCP_Output = @fieldParentPtr("driver", driver);
     return .{
         .stride = output.width,
         .video_memory = output.framebuffer,
@@ -54,20 +53,31 @@ fn get_properties(driver: *Driver) ashet.video.DeviceProperties {
     };
 }
 
-fn flush(driver: *Driver) void {
-    const output: *Output = @fieldParentPtr("driver", driver);
-    if (!output.stream.is_open())
+fn present(
+    context: ?*anyopaque,
+    _: ashet.abi.Rectangle,
+    _: []const Color,
+    _: usize,
+    mode: ashet.abi.video.PresentMode,
+) void {
+    const screen: *Hosted_TCP_Output = @ptrCast(@alignCast(context.?));
+
+    if (!screen.stream.is_open())
         return;
-    output.write_frame() catch |err| {
-        output.stream.close();
-        std.log.scoped(.hosted).warn("TCP video stopped: {t}", .{err});
-    };
+
+    switch (mode) {
+        .dont_care => {},
+        .immediate, .vblank => screen.write_frame() catch |err| {
+            screen.stream.close();
+            std.log.scoped(.hosted).warn("TCP video stopped: {t}", .{err});
+        },
+    }
 }
 
-fn write_frame(output: *const Output) !void {
+fn write_frame(output: *const Hosted_TCP_Output) !void {
     var header: [4]u8 = undefined;
-    std.mem.writeInt(u16, header[0..2], output.width, .little);
-    std.mem.writeInt(u16, header[2..4], output.height, .little);
+    std.mem.writeInt(u16, header[0..2], output.output.width, .little);
+    std.mem.writeInt(u16, header[2..4], output.output.height, .little);
     try output.stream.write_all(&header);
-    try output.stream.write_all(std.mem.sliceAsBytes(output.framebuffer));
+    try output.stream.write_all(@ptrCast(output.output.backbuffer.?));
 }

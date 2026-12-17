@@ -12,7 +12,7 @@ const VNC_Server = @This();
 allocator: std.mem.Allocator,
 listener: std.Io.net.Server,
 
-screen: ashet.drivers.video.Host_VNC_Output,
+screen: ashet.drivers.video.Externally_Managed_Output,
 input: ashet.drivers.input.Host_VNC_Input,
 
 /// Guards the `current_session` field access.
@@ -37,10 +37,17 @@ pub fn init(
     server.* = .{
         .allocator = allocator,
         .listener = listener,
-        .screen = try ashet.drivers.video.Host_VNC_Output.init(width, height),
+        .screen = try ashet.drivers.video.Externally_Managed_Output.init(
+            "VNC Output",
+            width,
+            height,
+            write_vnc_pixels,
+            server,
+            .allocate,
+            true,
+        ),
         .input = ashet.drivers.input.Host_VNC_Input.init(),
     };
-    server.screen.on_flush = notify_flush;
 
     const accept_thread = try std.Thread.spawn(.{}, connection_handler, .{server});
     accept_thread.detach();
@@ -89,10 +96,10 @@ fn connection_handler(vd: *VNC_Server) !void {
         }, .{ .reader = &read_buffer, .writer = &write_buffer });
         defer server.close(io);
 
-        const new_framebuffer = try local_allocator.dupe(ashet.abi.Color, vd.screen.backbuffer);
+        const new_framebuffer = try local_allocator.dupe(ashet.abi.Color, vd.screen.backbuffer.?);
         defer local_allocator.free(new_framebuffer);
 
-        const old_framebuffer = try local_allocator.dupe(ashet.abi.Color, vd.screen.backbuffer);
+        const old_framebuffer = try local_allocator.dupe(ashet.abi.Color, vd.screen.backbuffer.?);
         defer local_allocator.free(old_framebuffer);
 
         std.debug.print("protocol version:  {}\n", .{server.protocol_version});
@@ -135,7 +142,7 @@ fn connection_handler(vd: *VNC_Server) !void {
                 logger.warn("VNC client disconnected.", .{});
                 break;
             };
-            handle_event(&session, event);
+            handle_event(vd, &session, event);
         }
     }
 }
@@ -161,12 +168,34 @@ const Session_State = struct {
     // end of write_lock guard.
 };
 
+fn write_vnc_pixels(
+    context: ?*anyopaque,
+    rectangle: ashet.abi.Rectangle,
+    pixels: []const ashet.abi.Color,
+    stride: usize,
+    mode: ashet.abi.video.PresentMode,
+) void {
+    // TODO(gpu_support): Improve this function to utilize the provided information.
+    const server: *VNC_Server = @ptrCast(@alignCast(context.?));
+
+    _ = rectangle;
+    _ = pixels;
+    _ = stride;
+
+    switch (mode) {
+        .vblank, .immediate => {
+            server.notify_flush();
+        },
+        .dont_care => {},
+    }
+}
+
 /// Notifies the VNC_Server of a flush event of the screen device.
 /// This allows us to hold back incremental updates until new content arrives.
-fn notify_flush(screen: *ashet.drivers.video.Host_VNC_Output) void {
-    const vd: *VNC_Server = @fieldParentPtr("screen", screen);
-    vd.session_lock.lockUncancelable(ashet.platform.hosted.io());
-    defer vd.session_lock.unlock(ashet.platform.hosted.io());
+fn notify_flush(vd: *VNC_Server) void {
+    const io = ashet.platform.hosted.io();
+    vd.session_lock.lockUncancelable(io);
+    defer vd.session_lock.unlock(io);
 
     const session = vd.current_session orelse return;
 
@@ -189,11 +218,7 @@ fn notify_flush(screen: *ashet.drivers.video.Host_VNC_Output) void {
 }
 
 fn send_incremental_update(vd: *VNC_Server, state: *Session_State, request_allocator: std.mem.Allocator, req: vnc.ClientEvent.FramebufferUpdateRequest) !void {
-    {
-        // vd.screen.backbuffer_lock.lockUncancelable(ashet.platform.hosted.io());
-        // defer vd.screen.backbuffer_lock.unlock(ashet.platform.hosted.io());
-        @memcpy(state.new_framebuffer, vd.screen.backbuffer);
-    }
+    @memcpy(state.new_framebuffer, vd.screen.backbuffer.?);
 
     if (state.server.pixel_format.is_indexed() and !state.sent_color_map) {
         // This message should not be sent by the server until after the
@@ -282,7 +307,7 @@ fn send_incremental_update(vd: *VNC_Server, state: *Session_State, request_alloc
     @memcpy(state.old_framebuffer, state.new_framebuffer);
 }
 
-fn handle_event(state: *Session_State, event: vnc.ClientEvent) void {
+fn handle_event(vd: *VNC_Server, state: *Session_State, event: vnc.ClientEvent) void {
     state.write_lock.lockUncancelable(ashet.platform.hosted.io());
     defer state.write_lock.unlock(ashet.platform.hosted.io());
 
@@ -295,6 +320,9 @@ fn handle_event(state: *Session_State, event: vnc.ClientEvent) void {
 
         .framebuffer_update_request => |req| {
             state.incremental_update_request = req;
+
+            // Notify the OS that we have a new frame requested, and we shall provide more data
+            vd.screen.notify_vblank_event();
         },
 
         .key_event => |ev| {

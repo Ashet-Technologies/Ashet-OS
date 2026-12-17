@@ -1,0 +1,21 @@
+// @file std/enums.zig
+
+// @match
+        pub fn init(init_values: EnumFieldStruct(E, bool, false)) Self {
+            @setEvalBranchQuota(2 * @typeInfo(E).@"enum".field_names.len);
+// @replace
+        pub fn init(init_values: EnumFieldStruct(E, bool, false)) Self {
+            @setEvalBranchQuota(3 * @typeInfo(E).@"enum".field_names.len);
+// @end
+
+// @match
+pub fn EnumIndexer(comptime E: type) type {
+    // n log n for `std.mem.sortUnstable` call below.
+    const fields_len = @typeInfo(E).@"enum".field_names.len;
+    @setEvalBranchQuota(3 * fields_len * std.math.log2(@max(fields_len, 1)) + eval_branch_quota_cushion);
+// @replace
+pub fn EnumIndexer(comptime E: type) type {
+    // n log n for `std.mem.sortUnstable` call below.
+    const fields_len = @typeInfo(E).@"enum".field_names.len;
+    @setEvalBranchQuota(4 * fields_len * std.math.log2(@max(fields_len, 1)) + eval_branch_quota_cushion);
+// @end
