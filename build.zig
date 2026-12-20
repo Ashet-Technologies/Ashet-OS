@@ -121,7 +121,10 @@ pub fn build(b: *std.Build) void {
         for (tool_dep.artifacts) |art_name| {
             const art = dep.artifact(art_name);
 
-            const install = b.addInstallArtifact(art, .{});
+            // In Zig 0.17.1, addInstallArtifact sets installed_path during installation.
+            // Concurrent run steps can then use either zig-out or .zig-cache, changing
+            // their cache keys. Copy the binary so they always run the cached executable.
+            const install = b.addInstallBinFile(art.getEmittedBin(), art.out_filename);
 
             b.getInstallStep().dependOn(&install.step);
             tools_step.dependOn(&install.step);
