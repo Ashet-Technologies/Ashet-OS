@@ -39,6 +39,12 @@ pub fn init(output: *Hosted_TCP_Output, io: Io, allocator: std.mem.Allocator, wi
             output,
             .allocate,
             false,
+            .{
+                .allows_partial_update = true,
+                .allows_unsynchronized_present = false,
+                .allows_synchronized_present = true,
+                .allows_nonpresenting_upload = true,
+            },
         ),
     };
 }
@@ -50,6 +56,13 @@ fn get_properties(driver: *Driver) ashet.video.DeviceProperties {
         .video_memory = output.framebuffer,
         .video_memory_mapping = .buffered,
         .resolution = .{ .width = output.width, .height = output.height },
+
+        .flags = .{
+            .allows_partial_update = true,
+            .allows_unsynchronized_present = true,
+            .allows_synchronized_present = false,
+            .allows_nonpresenting_upload = false,
+        },
     };
 }
 

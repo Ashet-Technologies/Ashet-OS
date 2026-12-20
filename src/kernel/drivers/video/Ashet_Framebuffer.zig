@@ -23,14 +23,14 @@ driver: Driver = .{
     },
 },
 
-framebuffer: *align(ashet.memory.page_size) volatile [256_000]u8,
+framebuffer: *align(ashet.memory.page_size) volatile [256_000]Color,
 control: *volatile machine.VideoControl,
 
 pub fn init(
     control: *volatile machine.VideoControl,
-    framebuffer: *align(ashet.memory.page_size) volatile [256_000]u8,
+    framebuffer: *align(ashet.memory.page_size) volatile [256_000]Color,
 ) Ashet_Framebuffer {
-    framebuffer.* = @splat(ashet.video.defaults.border_color.to_u8());
+    framebuffer.* = @splat(ashet.video.defaults.border_color);
     ashet.video.load_splash_screen(.{
         .base = @ptrCast(@volatileCast(framebuffer)),
         .width = 640,
@@ -53,6 +53,12 @@ fn get_properties(_: *Driver) ashet.video.DeviceProperties {
             .width = width,
             .height = height,
         },
+        .flags = .{
+            .allows_partial_update = true,
+            .allows_unsynchronized_present = false,
+            .allows_synchronized_present = true,
+            .allows_nonpresenting_upload = true,
+        },
     };
 }
 
@@ -71,9 +77,7 @@ fn begin_write_pixels(
     for (0..rectangle.height) |row| {
         const source = pixels[row * stride ..][0..rectangle.width];
         const offset = (y + row) * width + x;
-        for (source, 0..) |pixel, column| {
-            vd.framebuffer[offset + column] = pixel.to_u8();
-        }
+        @memcpy(vd.framebuffer[offset..][0..rectangle.width], source);
     }
 
     switch (mode) {

@@ -379,6 +379,10 @@ pub const syscalls = struct {
             return ashet.video.enumerate(ids);
         }
 
+        pub fn query_output(output_id: abi.video.VideoOutputID) error{ Gone, InvalidId }!abi.video.OutputProperties {
+            return ashet.video.query_output(output_id);
+        }
+
         pub fn acquire(output_id: abi.video.VideoOutputID) error{ OutputInUse, InvalidId, SystemResources }!abi.video.VideoOutput {
             const proc = get_current_process();
 

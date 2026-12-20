@@ -119,6 +119,13 @@ fn get_properties(dri: *Driver) ashet.video.DeviceProperties {
     return .{
         .resolution = framebuffer_size,
         .buffer_support = .none,
+
+        .flags = .{
+            .allows_partial_update = true,
+            .allows_unsynchronized_present = true,
+            .allows_synchronized_present = true,
+            .allows_nonpresenting_upload = true,
+        },
     };
 }
 
@@ -141,6 +148,8 @@ fn begin_write_pixels(
 ) void {
     _ = driver;
     _ = mode;
+
+    // TODO(work/gpu_support): Respect mode for RP2350 HSTX!
 
     ashet.video.utils.copy_pixels(
         Color,

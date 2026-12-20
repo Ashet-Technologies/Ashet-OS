@@ -39,6 +39,13 @@ fn get_properties(driver: *Driver) ashet.video.DeviceProperties {
             .height = height,
         },
         .buffer_support = .none,
+
+        .flags = .{
+            .allows_partial_update = true,
+            .allows_unsynchronized_present = true,
+            .allows_synchronized_present = false,
+            .allows_nonpresenting_upload = true,
+        },
     };
 }
 

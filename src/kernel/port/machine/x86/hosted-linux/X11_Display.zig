@@ -109,6 +109,12 @@ pub fn init(
             null,
             .allocate,
             false,
+            .{
+                .allows_partial_update = true,
+                .allows_unsynchronized_present = false,
+                .allows_synchronized_present = true,
+                .allows_nonpresenting_upload = false,
+            },
         ),
         // .input = ashet.drivers.input.Host_SDL_Input.init(),
 

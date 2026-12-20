@@ -2551,6 +2551,30 @@
     {
       "fqn": "io.serial.open",
       "uid": 638
+    },
+    {
+      "fqn": "video.OutputProperties.Flags",
+      "uid": 639
+    },
+    {
+      "fqn": "video.OutputProperties",
+      "uid": 640
+    },
+    {
+      "fqn": "video.query_output.Gone",
+      "uid": 641
+    },
+    {
+      "fqn": "video.query_output.InvalidId",
+      "uid": 642
+    },
+    {
+      "fqn": "video.query_output",
+      "uid": 643
+    },
+    {
+      "fqn": "video.OutputProperties.BufferMappingSupport",
+      "uid": 644
     }
   ]
 }

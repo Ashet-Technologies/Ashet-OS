@@ -76,6 +76,12 @@ pub fn init(
             server,
             .allocate, // TODO(gpu_support): Is this necessary?
             true,
+            .{
+                .allows_partial_update = true,
+                .allows_unsynchronized_present = false,
+                .allows_synchronized_present = true,
+                .allows_nonpresenting_upload = false,
+            },
         ),
         // .input = ashet.drivers.input.Host_SDL_Input.init(),
 

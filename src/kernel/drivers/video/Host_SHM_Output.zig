@@ -58,6 +58,12 @@ pub fn init(screen: *Host_SHM_Output, io: Io, file: Io.File, width: u16, height:
             screen,
             .allocate,
             false,
+            .{
+                .allows_partial_update = true,
+                .allows_unsynchronized_present = false,
+                .allows_synchronized_present = true,
+                .allows_nonpresenting_upload = true,
+            },
         ),
         .published = header[published_offset] == 1,
     };

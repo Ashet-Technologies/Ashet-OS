@@ -19,6 +19,8 @@ pub const DeviceProperties = struct {
     /// Determines how buffer mappings work with the device.
     buffer_support: MappableBufferSupport,
 
+    flags: ashet.abi.video.OutputProperties.Flags,
+
     pub const MappableBufferSupport = enum {
         /// The device does not support memory-mappable buffers.
         none,
@@ -531,6 +533,24 @@ pub fn present_async(call: *ashet.overlapped.AsyncCall, inputs: ashet.abi.video.
     _ = call;
     _ = inputs;
     @panic("TODO: present_async!");
+}
+
+pub fn query_output(output_id: ashet.abi.video.VideoOutputID) error{ Gone, InvalidId }!ashet.abi.video.OutputProperties {
+    const index = @backingInt(output_id);
+    if (index >= video_outputs.len)
+        return error.InvalidId;
+    const output = &video_outputs[index];
+
+    return .{
+        .current_resolution = output.properties.resolution,
+        .pixel_density = 0, // TODO(work/gpu_support): Implement support
+        .front_buffer_mapping = switch (output.properties.buffer_support) {
+            .none => .none,
+            .front_stable => .stable,
+        },
+        .back_buffer_mapping = .stable,
+        .flags = output.properties.flags,
+    };
 }
 
 pub fn load_splash_screen(vmem: ashet.abi.video.VideoMemory) void {

@@ -40,6 +40,8 @@ write_pixels_ctx: ?*anyopaque,
 
 had_vblank_event: std.atomic.Value(bool) = .init(false),
 
+flags: ashet.abi.video.OutputProperties.Flags,
+
 pub fn init(
     comptime name: []const u8,
     width: u16,
@@ -48,6 +50,7 @@ pub fn init(
     write_pixels_ctx: ?*anyopaque,
     comptime backing: BackingStorage,
     comptime supports_vblank_await: bool,
+    flags: ashet.abi.video.OutputProperties.Flags,
 ) !Externally_Managed_Output {
     const fb: ?[]Color = switch (backing) {
         .allocate => try std.heap.page_allocator.alloc(Color, @as(u32, width) * @as(u32, height)),
@@ -78,6 +81,7 @@ pub fn init(
         .width = width,
         .height = height,
         .backbuffer = fb,
+        .flags = flags,
 
         .write_pixels_fn = &write_pixels_fn,
         .write_pixels_ctx = write_pixels_ctx,
@@ -96,6 +100,8 @@ fn get_properties(driver: *Driver) ashet.video.DeviceProperties {
             .height = vd.height,
         },
         .buffer_support = .none,
+
+        .flags = vd.flags,
     };
 }
 

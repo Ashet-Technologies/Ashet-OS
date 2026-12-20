@@ -415,11 +415,94 @@ namespace video {
         out count: usize;
     }
 
-    //? TODO: syscall query_output() -> capabilities, resolution, vid, pid, ...
-    //?
-    //? - supports_partial_update: bool
-    //? - requires_vsync_present: bool, ///< PresentMode.immediate is equivalent to PresentMode.vblank
-    //? - has_explicit_present: bool, ///< PresentMode.dont_care does not make the data visible
+    /// This structure describes a single video output and its properties.
+    ///
+    /// NOTE: @`Flags.allows_unsynchronized_present` and @`Flags.allows_synchronized_present`
+    ///      define how @`PresentMode.immediate` and @`PresentMode.vblank` behave.
+    ///
+    ///     At least one of the two flags have to be set, but it's possible that both are set.
+    ///
+    ///     - @`PresentMode.immediate` has the described semantics when @`Flags.allows_unsynchronized_present` is set.
+    ///     - @`PresentMode.vblank`    has the described semantics when @`Flags.allows_synchronized_present` is set.
+    ///
+    ///     If only one of the two flags are set, the affected @`PresentMode` falls back to the other option.
+    struct OutputProperties
+    {
+        //? TODO(work/gpu_support): capabilities, vid, pid, ...
+
+        /// The pixel density of the video output in *dots per inch* (DPI).
+        ///
+        /// NOTE: This field is set to `0` when the pixel density cannot be determined by the OS.
+        ///
+        /// NOTE: This field can be used to scale contents on the screen to a physical size.
+        ///       This behavior is useful to enable equal content size on different screens,
+        ///       and make content on high-dpi screens properly readable.
+        field pixel_density: u32;
+
+        /// The current size of the video output in pixels.
+        field current_resolution: Size;
+
+        /// Container for additional single-bit properties.
+        field flags: Flags;
+
+        /// Describes what kind of front buffer mapping is supported.
+        field front_buffer_mapping: BufferMappingSupport;
+
+        /// Describes what kind of back buffer mapping is supported.
+        field back_buffer_mapping: BufferMappingSupport;
+
+        enum BufferMappingSupport : u8
+        {
+            /// This buffer type is not supported.
+            item none = 0;
+
+            /// The buffer type is supported, and has a stable address between swaps.
+            item stable = 1;
+
+            /// The buffer type is supported, but the address of the buffer may change between swaps.
+            item unstable = 2;
+        }
+
+        bitstruct Flags : u32
+        {
+            /// If `true`, the video output supports @`WritePixels` with regions that do not span
+            /// the full video output.
+            field allows_partial_update: bool;
+
+            /// If `true`, the video output has support for unsychronized presentation and can immediately write
+            /// the front buffer, even during scanout.
+            ///
+            /// NOTE: This affects the behavior of @`PresentMode.immediate`.
+            field allows_unsynchronized_present: bool;
+
+            /// If `true`, the video output has support for synchronized presentation and can wait
+            /// for the vertical blanking interval before showing the results of a pixel write.
+            ///
+            /// NOTE: This affects the behavior of @`PresentMode.vblank`.
+            field allows_synchronized_present : bool;
+
+            /// If `true`, the video output supports staging pixels for display without forcing them to get visible
+            /// either immediately or on the next frame.
+            ///
+            /// NOTE: This means that @`PresentMode.dont_care` does not necessarily makes the data visible.
+            field allows_nonpresenting_upload: bool;
+
+            reserve u28 = 0;
+        }
+    }
+
+    /// Queries properties of a video output.
+    syscall query_output {
+        in    output_id: VideoOutputID;
+
+        out   properties: OutputProperties;
+
+        /// The video output identified by `output_id` is no longer valid.
+        error Gone;
+
+        /// `output_id` is not a valid video output id.
+        error InvalidId;
+    }
 
     /// The video output resource is an exclusive access token to a
     /// video output.

@@ -45,6 +45,12 @@ pub fn init(
             server,
             .allocate,
             true,
+            .{
+                .allows_partial_update = true,
+                .allows_unsynchronized_present = false,
+                .allows_synchronized_present = true,
+                .allows_nonpresenting_upload = true,
+            },
         ),
         .input = ashet.drivers.input.Host_VNC_Input.init(),
     };
