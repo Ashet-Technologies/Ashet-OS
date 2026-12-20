@@ -7,6 +7,7 @@ pub const UidDatabase = struct {
     allocator: std.mem.Allocator,
     entries: std.array_hash_map.String(u32),
     next_id: u32,
+    dirty: bool,
 
     /// JSON schema used for persistence.
     const FileFormat = struct {
@@ -23,6 +24,7 @@ pub const UidDatabase = struct {
             .allocator = allocator,
             .entries = .empty,
             .next_id = 1,
+            .dirty = true,
         };
     }
 
@@ -38,12 +40,14 @@ pub const UidDatabase = struct {
     /// Look up `fqn`; if not present, assign the next available ID and persist
     /// that mapping.  Returns the (possibly newly-assigned) UID.
     pub fn get_or_assign(db: *UidDatabase, fqn: []const u8) !u32 {
-        if (db.entries.get(fqn)) |uid| return uid;
+        if (db.entries.get(fqn)) |uid|
+            return uid;
 
         const key = try db.allocator.dupe(u8, fqn);
         const uid = db.next_id;
         db.next_id += 1;
         try db.entries.put(db.allocator, key, uid);
+        db.dirty = true;
         return uid;
     }
 
@@ -78,11 +82,12 @@ pub const UidDatabase = struct {
             }
         }
 
+        db.dirty = false;
         return db;
     }
 
     /// Save the database to `path` atomically.
-    pub fn save(db: *const UidDatabase, io: std.Io, path: []const u8) !void {
+    pub fn save(db: *UidDatabase, io: std.Io, path: []const u8) !void {
         const entries = try db.allocator.alloc(FileFormat.Entry, db.entries.count());
         defer db.allocator.free(entries);
 
@@ -110,5 +115,6 @@ pub const UidDatabase = struct {
         try file_writer.flush();
 
         try atomic_file.replace(io);
+        db.dirty = false;
     }
 };
