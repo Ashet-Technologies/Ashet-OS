@@ -80,9 +80,10 @@ pub fn main(init: std.process.Init) !u8 {
         return err;
     };
 
-    // Save UID database back if it was loaded
-    if (uid_database != null and id_db_path.len > 0) {
-        try uid_database.?.save(init.io, id_db_path);
+    // The database is a build input. Preserve its timestamp when no IDs changed.
+    if (uid_database) |*db| {
+        if (db.dirty)
+            try db.save(init.io, id_db_path);
     }
 
     var atomic_buffer: [4096]u8 = undefined;
