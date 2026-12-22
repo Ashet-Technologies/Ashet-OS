@@ -22,14 +22,30 @@ build:
     {{zig}} build {{default_params}} --summary none -Doptimize-kernel={{optimize_kernel}} -Doptimize-apps={{optimize_apps}} rv32-qemu-virt
     {{zig}} build {{default_params}} --summary none -Doptimize-kernel={{optimize_kernel}} -Doptimize-apps={{optimize_apps}}
 
+build-test-image:
+    {{zig}} build {{default_params}} --summary none -Doptimize-kernel={{optimize_kernel}} -Doptimize-apps={{optimize_apps}} -Dtest-image
+
+run-avap-simulation:
+    {{zig}} build {{default_params}} --summary none -Doptimize-kernel={{optimize_kernel}} -Doptimize-apps={{optimize_apps}} tools x86-hosted-linux
+
+    zig-out/bin/debug-filter --elf kernel=./zig-out/x86-hosted-linux/kernel.elf \
+        ./zig-out/x86-hosted-linux/kernel.elf \
+        "drive;zig-out/x86-hosted-linux/disk.img" \
+        "video;avap-v1;640;400;/dev/serial/by-id/usb-Ashet_Technologies_Fast_Bridge_AT-FB-00001-if00-port0"  \
+        "input;evdev;/dev/input/event24" \
+        "input;evdev;/dev/input/event7"
+
+run machine:
+    {{zig}} build {{default_params}} --summary none -Doptimize-kernel={{optimize_kernel}} -Doptimize-apps={{optimize_apps}} -Dmachine={{machine}} tools run
+
 # Build the OS images and run the smoke test for every config.
 [env("PATH", test_qemu_bin + PATH_VAR_SEP + env("PATH"))]
-test: build
+test: build-test-image
     {{zig}} build {{default_params}} --build-file src/tools/remote-rpc/build.zig test
-    {{zig}} build {{default_params}}            \
-        --build-file src/testsuite/build.zig    \
-        --prefix zig-out                        \
-        test install
+    {{zig}} build {{default_params}} --build-file src/testsuite/build.zig --prefix zig-out test
+    
+    ./zig-out/bin/testsuite --config tests/configs/x86-hosted-linux.ini   tests/scripts/video.smoke
+    ./zig-out/bin/testsuite --config tests/configs/x86-hosted-windows.ini tests/scripts/video.smoke
 
     # TODO: ./zig-out/bin/testsuite --config tests/configs/arm-ashet-hc.ini       tests/scripts/bios.smoke
     ./zig-out/bin/testsuite --config tests/configs/arm-ashet-vhc.ini       tests/scripts/bios.smoke
@@ -47,7 +63,7 @@ test: build
 
 [working-directory: 'src/kernel']
 build-kernel:
-    {{zig}} build {{default_params}} -Dmachine=arm-ashet-hc -Dno-emit-bin
+    {{zig}} build {{default_params}} -Dmachine=x86-hosted-linux -Dno-emit-bin
 
     {{zig}} build {{default_params}} -Dmachine=arm-ashet-hc
     {{zig}} build {{default_params}} -Dmachine=arm-ashet-vhc

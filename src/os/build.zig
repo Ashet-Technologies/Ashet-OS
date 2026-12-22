@@ -6,6 +6,8 @@ const kernel_package = @import("kernel");
 
 const Machine = kernel_package.Machine;
 
+const kernel_init_app_name = "init.ashex";
+
 const app_packages = [_][]const u8{
     "init",
     "hello_world",
@@ -37,6 +39,8 @@ pub fn build(b: *std.Build) void {
     };
     const optimize_kernel = b.option(bool, "optimize-kernel", "Should the kernel be optimized?") orelse false;
     const optimize_apps = b.option(std.builtin.OptimizeMode, "optimize-apps", "Optimization mode for the applications") orelse .debug;
+
+    const init_app_name = b.option([]const u8, "init-app", "The name of the system init app. Defaults to 'default-init.ashex'") orelse "default-init.ashex";
 
     const platform = machine.get_platform();
 
@@ -86,6 +90,7 @@ pub fn build(b: *std.Build) void {
 
     // Phase 2: Platform dependent root fs
 
+    var has_init_app = false;
     for (app_packages) |dep_name| {
 
         // std.log.err("dep: {s}", .{dep_name});
@@ -110,6 +115,18 @@ pub fn build(b: *std.Build) void {
         for (app_list) |app| {
             // std.log.err("- {s}", .{app.target_path});
 
+            if (std.mem.eql(u8, app.target_path, kernel_init_app_name)) {
+                @panic("No application package may export the system init process.");
+            }
+
+            const is_selected_init = std.mem.eql(u8, app.target_path, init_app_name);
+
+            if (is_selected_init) {
+                if (has_init_app)
+                    @panic("Duplicate init app detected");
+                has_init_app = true;
+            }
+
             const app_path = b.fmt("/apps/{s}", .{app.target_path});
 
             // Copy the file into the disk image:
@@ -117,6 +134,10 @@ pub fn build(b: *std.Build) void {
                 rootfs.mkdir(dir);
             }
             rootfs.copyFile(app.ashex_file, app_path);
+
+            if (is_selected_init) {
+                rootfs.copyFile(app.ashex_file, b.fmt("/apps/{s}", .{kernel_init_app_name}));
+            }
 
             // TODO(fqu): Add means to also export the applications ELF file:
             _ = result_files.addCopyFile(
@@ -131,6 +152,9 @@ pub fn build(b: *std.Build) void {
             );
         }
     }
+
+    if (!has_init_app)
+        @panic("init application not found!");
 
     switch (platform) {
         else => {},

@@ -157,6 +157,7 @@ fn run(init: std.process.Init, options: Options) !void {
     };
     defer dir.deleteTree(io, ".scratch") catch {};
     try init.environ_map.put("TMPDIR", scratch);
+    try init.environ_map.put("NOCOLOR", "1");
 
     switch (profile.driver) {
         .qemu => try run_backend(qemu.Qemu, init, options, profile, statements, dir, scratch),
@@ -205,7 +206,17 @@ fn run_backend(
         defer machine.lua_vm.deinit();
         machine.run(statements, boot_deadline) catch |err| {
             if (err != error.Reported) {
-                report(options.script, machine.location, err, machine.lua_vm.error_detail() orelse backend.error_detail, machine.console_pattern);
+                const statement = machine.statement;
+                const location = if (statement) |current| current.location else null;
+                const detail = machine.lua_vm.error_detail() orelse backend.error_detail;
+                if (err == error.LuaError and statement != null and statement.?.action == .lua_call) {
+                    const loc = statement.?.location;
+                    std.debug.print("{s}:{d}:{d}: Lua function '{s}' failed: {s}\n", .{
+                        options.script, loc.line, loc.column, statement.?.action.lua_call.name, detail orelse @errorName(err),
+                    });
+                } else {
+                    report(options.script, location, err, detail, machine.console_pattern);
+                }
                 if (Backend == hosted.Hosted) {
                     print_log_tail(io, dir, "console.log");
                 }

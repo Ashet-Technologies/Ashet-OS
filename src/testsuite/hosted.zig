@@ -329,9 +329,9 @@ const Screen = struct {
         var reader = stream.reader(io, &buffer);
         var next: usize = 0;
         const failure = while (true) {
-            const received = read_frame(&reader.interface, self.size, self.frame(next)) catch |err|
-                break reader.err orelse err;
-            if (!received) break error.HostedVideoClosed;
+            const received = read_frame(&reader.interface, self.size, self.frame(next)) catch |err| break reader.err orelse err;
+            if (!received)
+                break error.HostedVideoClosed;
 
             self.mutex.lockUncancelable(io);
             self.latest = next;
@@ -346,7 +346,10 @@ const Screen = struct {
     fn copy_frame(self: *Screen, io: Io, pixels: []u8) !bool {
         self.mutex.lockUncancelable(io);
         defer self.mutex.unlock(io);
-        if (self.failure) |err| return err;
+
+        if (self.failure) |err|
+            return err;
+
         const index = self.latest orelse return false;
         @memcpy(pixels, self.frame(index));
         return true;
@@ -367,6 +370,7 @@ pub fn read_frame(reader: *Io.Reader, size: config.ScreenSize, pixels: []u8) !bo
     const len = try reader.readSliceShort(&header);
     if (len == 0) return false;
     if (len != header.len) return error.TruncatedHostedFrame;
+
     if (std.mem.readInt(u16, header[0..2], .little) != size.width or
         std.mem.readInt(u16, header[2..4], .little) != size.height)
     {

@@ -5,7 +5,7 @@ const ashet = @import("../../main.zig");
 
 const Io = std.Io;
 const Color = ashet.abi.Color;
-const Driver = ashet.drivers.Driver;
+const Externally_Managed_Output = ashet.drivers.video.Externally_Managed_Output;
 const Host_SHM_Output = @This();
 const logger = std.log.scoped(.hosted);
 
@@ -17,20 +17,10 @@ const published_offset = 10;
 
 io: Io,
 file: Io.File,
-framebuffer: []align(ashet.memory.page_size) Color,
-width: u16,
-height: u16,
+output: Externally_Managed_Output,
 published: bool,
 
-driver: Driver = .{
-    .name = "Hosted Shared Memory Screen",
-    .class = .{ .video = .{
-        .get_properties_fn = get_properties,
-        .flush_fn = flush,
-    } },
-},
-
-pub fn init(io: Io, allocator: std.mem.Allocator, file: Io.File, width: u16, height: u16) !Host_SHM_Output {
+pub fn init(screen: *Host_SHM_Output, io: Io, file: Io.File, width: u16, height: u16) !void {
     const max_dimension: u16 = @as(u16, std.math.maxInt(i16)) + 1;
     const pixel_count = @as(usize, width) * height;
     if (width == 0 or height == 0 or width > max_dimension or height > max_dimension or
@@ -57,39 +47,44 @@ pub fn init(io: Io, allocator: std.mem.Allocator, file: Io.File, width: u16, hei
         return error.InvalidScreenHeader;
     }
 
-    const framebuffer = try allocator.alignedAlloc(
-        Color,
-        .fromByteUnits(ashet.memory.page_size),
-        pixel_count,
-    );
-    @memset(framebuffer, Color.black);
-
-    return .{
+    screen.* = .{
         .io = io,
         .file = file,
-        .framebuffer = framebuffer,
-        .width = width,
-        .height = height,
+        .output = try Externally_Managed_Output.init(
+            "Hosted Shared Memory Screen",
+            width,
+            height,
+            present,
+            screen,
+            .allocate,
+            false,
+            .{
+                .allows_partial_update = true,
+                .allows_unsynchronized_present = false,
+                .allows_synchronized_present = true,
+                .allows_nonpresenting_upload = true,
+            },
+        ),
         .published = header[published_offset] == 1,
     };
+    @memset(screen.output.backbuffer.?, Color.black);
 }
 
-fn get_properties(driver: *Driver) ashet.video.DeviceProperties {
-    const screen: *Host_SHM_Output = @alignCast(@fieldParentPtr("driver", driver));
-    return .{
-        .stride = screen.width,
-        .video_memory = screen.framebuffer,
-        .video_memory_mapping = .buffered,
-        .resolution = .{ .width = screen.width, .height = screen.height },
-    };
-}
-
-fn flush(driver: *Driver) void {
-    const screen: *Host_SHM_Output = @alignCast(@fieldParentPtr("driver", driver));
-    screen.publish() catch |err| {
-        logger.err("could not publish shared screen: {t}", .{err});
-        std.process.exit(1);
-    };
+fn present(
+    context: ?*anyopaque,
+    _: ashet.abi.Rectangle,
+    _: []const Color,
+    _: usize,
+    mode: ashet.abi.video.PresentMode,
+) void {
+    const screen: *Host_SHM_Output = @ptrCast(@alignCast(context.?));
+    switch (mode) {
+        .dont_care => {},
+        .immediate, .vblank => screen.publish() catch |err| {
+            logger.err("could not publish shared screen: {t}", .{err});
+            std.process.exit(1);
+        },
+    }
 }
 
 fn publish(screen: *Host_SHM_Output) !void {
@@ -98,7 +93,7 @@ fn publish(screen: *Host_SHM_Output) !void {
     try file.lock(screen.io, .exclusive);
     defer file.unlock(screen.io);
 
-    try file.writePositionalAll(screen.io, std.mem.sliceAsBytes(screen.framebuffer), header_size);
+    try file.writePositionalAll(screen.io, std.mem.sliceAsBytes(screen.output.backbuffer.?), header_size);
     if (!screen.published) {
         // The first complete frame is now available to the reader.
         try file.writePositionalAll(screen.io, &.{1}, published_offset);

@@ -133,6 +133,7 @@ test "hosted profile appends the native transport arguments in order" {
     const args = try profile.hosted_argv(allocator, mode, .{ .ip4 = .loopback(53001) }, .{ .ip4 = .loopback(53002) }, null);
     const expected = [_][]const u8{
         "./hosted kernel",
+        "--no-color",
         "drive;disk image;ro",
         "input;tcp;127.0.0.1;53001",
         "video;tcp;640;400;127.0.0.1;53002",
@@ -175,7 +176,13 @@ test "Windows hosted profile uses Wine on Linux and launches directly on Windows
     try testing.expectEqual(config.Hosted.LaunchMode.wine, linux_mode);
     try testing.expectEqual(config.Hosted.LaunchMode.native_windows, windows_mode);
 
-    const native_args = [_][]const u8{ "./hosted kernel.exe", "drive;disk image;ro", "input;tcp;127.0.0.1;53001", "video;tcp;640;400;127.0.0.1;53002" };
+    const native_args = [_][]const u8{
+        "./hosted kernel.exe",
+        "--no-color",
+        "drive;disk image;ro",
+        "input;tcp;127.0.0.1;53001",
+        "video;tcp;640;400;127.0.0.1;53002",
+    };
     const wine_args = [_][]const u8{"wine"} ++ native_args;
     try testing.expectEqualDeep(&native_args, try profile.hosted_argv(allocator, windows_mode, .{ .ip4 = .loopback(53001) }, .{ .ip4 = .loopback(53002) }, null));
     try testing.expectEqualDeep(&wine_args, try profile.hosted_argv(allocator, linux_mode, .{ .ip4 = .loopback(53001) }, .{ .ip4 = .loopback(53002) }, null));
@@ -305,7 +312,7 @@ const Fake = struct {
     };
 
     ms: i64 = 0,
-    console: []const u8 = "boot\nclassic desktop ready!\ntick",
+    console: []const u8 = "boot\nmain: start application successfully loaded!\ntick",
     later: []const u8 = "\ntick\nfresh",
     later_ms: i64 = 20,
 
@@ -376,9 +383,9 @@ const Fake = struct {
 
 test "boot, actions, and independent console cursors work across short reads" {
     const source =
-        \\wait "ready!"
+        \\wait "loaded!"
         \\wait "tick"
-        \\assert console "classic desktop"
+        \\assert console "main: start application"
         \\barrier
         \\wait "tick"
         \\assert console "fresh"
@@ -486,13 +493,13 @@ test "barrier, startup, console, and script deadlines give distinct failures" {
     const cases = [_]struct { source: []const u8, console: []const u8, err: anyerror }{
         .{
             .source = "barrier\nassert console \"boot\"\n",
-            .console = "boot classic desktop ready!",
+            .console = "boot main: start application successfully loaded!",
             .err = error.ConsoleAssertionFailed,
         },
         .{ .source = "", .console = "boot", .err = error.BootTimeout },
-        .{ .source = "wait \"never\"\n", .console = "classic desktop ready!", .err = error.ConsoleTimeout },
-        .{ .source = "wait 1s\n", .console = "classic desktop ready!", .err = error.ScriptTimeout },
-        .{ .source = "wait \"READY!\"\n", .console = "classic desktop ready!", .err = error.ConsoleTimeout },
+        .{ .source = "wait \"never\"\n", .console = "main: start application successfully loaded!", .err = error.ConsoleTimeout },
+        .{ .source = "wait 1s\n", .console = "main: start application successfully loaded!", .err = error.ScriptTimeout },
+        .{ .source = "wait \"LOADED!\"\n", .console = "main: start application successfully loaded!", .err = error.ConsoleTimeout },
         .{ .source = "", .console = "boot Kernel Panic: fault", .err = error.KernelPanic },
         .{ .source = "", .console = "boot PANIC: fault", .err = error.KernelPanic },
     };

@@ -10,6 +10,7 @@ const patches = [_][]const u8{
     "patches/0006-Io.zpatch",
     "patches/0007-calling-convention.zpatch",
     "patches/0008-compiler-rt-guard.zpatch",
+    "patches/0009-enums.zpatch",
 };
 
 pub fn build(b: *std.Build) void {

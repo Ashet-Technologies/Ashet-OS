@@ -37,7 +37,7 @@ pub const RasterizerBackend = enum {
     }
 };
 
-pub var selected_rasterizer: RasterizerBackend = .linear_async;
+pub var selected_rasterizer: RasterizerBackend = .linear_sync;
 pub var use_perfctrl: bool = false;
 
 comptime {
@@ -195,13 +195,21 @@ pub const Framebuffer = struct {
 
     pub const Type = union(ashet.abi.FramebufferType) {
         memory: Bitmap,
-        video: VideoOut,
+        video: *ashet.video.BufferMapping,
         window: *ashet.gui.Window,
         widget: *ashet.gui.Widget,
     };
 
     system_resource: ashet.resources.SystemResource = .{ .type = .framebuffer },
     type: Type,
+    link: ashet.video.BufferMapping.FramebufferLink = .{ .data = {} },
+
+    pub fn from_link(link: *ashet.video.BufferMapping.FramebufferLink) *Framebuffer {
+        const fb: *Framebuffer = @fieldParentPtr("link", link);
+        std.debug.assert(fb.type == .video);
+        std.debug.assert(fb.type.video.linked_framebuffers.contains(link));
+        return fb;
+    }
 
     pub fn create_memory(width: u16, height: u16) error{SystemResources}!*Framebuffer {
         const stride: usize = std.mem.alignForward(usize, width, 64);
@@ -227,17 +235,26 @@ pub const Framebuffer = struct {
     }
 
     pub fn create_video_output(output: *ashet.video.Output) error{SystemResources}!*Framebuffer {
+        const mapping = output.get_or_create_buffer_mapping(.back_buffer, .shared) catch |err| {
+            return switch (err) {
+                error.SystemResources => |e| return e,
+                error.Unsupported, error.AlreadyExists => @panic("kernel bug: soft backbuffer sharing must always be supported"),
+            };
+        };
+        errdefer if (!mapping.has_any_user()) {
+            // The mapping has to be destroyed iff no framebuffer shares exist and no exclusive user exists.
+            mapping.destroy();
+        };
+
         const fb = ashet.memory.type_pool(Framebuffer).alloc() catch return error.SystemResources;
         errdefer ashet.memory.type_pool(Framebuffer).free(fb);
 
         fb.* = .{
-            .type = .{
-                .video = .{
-                    .output = output,
-                    .memory = output.get_video_memory(),
-                },
-            },
+            .type = .{ .video = mapping },
         };
+
+        errdefer @compileError("No error must happen linking the framebuffer to the video output:");
+        mapping.add_framebuffer_link(&fb.link);
 
         return fb;
     }
@@ -272,26 +289,17 @@ pub const Framebuffer = struct {
                 const back_buffer = bmp.pixels[0 .. @as(usize, bmp.width) * bmp.stride];
                 ashet.memory.allocator.free(back_buffer);
             },
-            .video => {},
+            .video => |mapping| mapping.remove_framebuffer_link(&fb.link),
             .window => {},
             .widget => {},
         }
         ashet.memory.type_pool(Framebuffer).free(fb);
     }
 
-    fn invalidate(fb: *Framebuffer) void {
-        switch (fb.type) {
-            .memory => {}, // no-op, nothing to invalidate
-            .video => |video| video.output.flush(),
-            .window => |win| win.invalidate_full(),
-            .widget => |widget| widget.window.invalidate_region(widget.bounds),
-        }
-    }
-
     pub fn get_size(fb: Framebuffer) Size {
         return switch (fb.type) {
             .memory => |mem| .new(mem.width, mem.height),
-            .video => |video| video.output.get_resolution(),
+            .video => |mapping| mapping.get_resolution(),
             .window => |win| win.size,
             .widget => |widget| widget.bounds.size(),
         };
@@ -313,8 +321,8 @@ pub const Framebuffer = struct {
                 .height = mem.height,
                 .stride = mem.stride,
             },
-            .video => |video| blk: {
-                const mem = video.output.get_video_memory();
+            .video => |mapping| blk: {
+                const mem = mapping.get_video_memory();
                 break :blk .{
                     .pixels = mem.base,
                     .height = mem.height,
@@ -404,7 +412,6 @@ fn initialize_system_fonts() !void {
 }
 
 fn initialize_system_fonts_impl() !void {
-
     system_fonts = .{};
 
     var fonts_dir = try libashet.fs.Directory.openDrive(.system, "system/fonts");
@@ -433,7 +440,6 @@ fn load_system_font(dir: libashet.fs.Directory, info: ashet.abi.FileInfo) !void 
 }
 
 fn load_system_font_data(dir: libashet.fs.Directory, info: ashet.abi.FileInfo, file_name: []const u8, font_name: []const u8) !void {
-
     const font_size = std.math.cast(usize, info.size) orelse return error.FileTooBig;
 
     var font_file = try dir.openFile(file_name, .read_only, .open_existing);
@@ -727,7 +733,67 @@ fn render_sync(call: *ashet.overlapped.AsyncCall, inputs: ashet.abi.draw.Render.
     }
 
     if (inputs.auto_invalidate) {
-        fb.invalidate();
+
+        // switch (fb.type) {
+        //     .video => @panic("TODO: Updating a kernel buffer mapping isn't supported yet!"), // TODO(gpu_support): We need to refactor this to include the invalidation of framebuffers only inside the "Render()" routine, so it's asynchronous
+
+        //     .memory => {}, // always ok
+
+        //     .widget => |widget| widget.window.invalidate_region(.{
+        //         .x = widget.bounds.x +| region.x,
+        //         .y = widget.bounds.y +| region.y,
+        //         .width = region.width,
+        //         .height = region.height,
+        //     }),
+        //     .window => |window| window.invalidate_region(region),
+        // }
+
+        switch (fb.type) {
+            .memory => {}, // no-op, nothing to invalidate
+            .video => |mapping| {
+                const output = mapping.output;
+
+                const size = mapping.get_resolution();
+
+                const output_handle = ashet.resources.get_handle(
+                    call.resource_owner,
+                    &output.system_resource,
+                ) orelse @panic("TODO: Framebuffer invocator does not also own video output."); // TODO(gpu_support): This one happens when we invalidate a framebuffer which we inherited from another process.
+
+                var write_pixels_call = ashet.abi.video.WritePixels.new(.{
+                    .output = output_handle.unsafe_cast(.video_video_output), //  catch @panic("kernel bug: mistake in resource resolution"),
+                    .stride = mapping.video_memory.stride,
+                    .destination = .new(.zero, size),
+                    .mode = .immediate,
+                    .pixels_ptr = mapping.video_memory.base,
+                    .pixels_len = mapping.video_memory.stride * (size.height -| 1) + size.width,
+                });
+
+                ashet.overlapped.schedule(
+                    call.resource_owner,
+                    call.context,
+                    &write_pixels_call.arc,
+                ) catch |err| return switch (err) {
+                    error.AlreadyScheduled => unreachable,
+                    error.SystemResources => |e| e,
+                };
+
+                var completed: [1]?*ashet.abi.overlapped.ARC = .{&write_pixels_call.arc};
+                const count = ashet.overlapped.await_completion_of(
+                    call.context,
+                    &completed,
+                ) catch |err| return switch (err) {
+                    error.Unscheduled => unreachable,
+                    error.InvalidOperation => unreachable,
+                };
+                std.debug.assert(count == 1);
+                std.debug.assert(completed[0] == &write_pixels_call.arc);
+
+                // @panic("video buffer invalidation not supported"),
+            },
+            .window => |win| win.invalidate_full(),
+            .widget => |widget| widget.window.invalidate_region(widget.bounds),
+        }
     }
 
     return .{};

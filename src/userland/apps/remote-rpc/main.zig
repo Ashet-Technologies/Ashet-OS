@@ -6,7 +6,14 @@ const wire = @import("wire");
 const generated = @import("rpc-abi");
 
 pub fn main() !void {
-    const port = try serial.open(@fromBackingInt(@intCast(1)));
+    const port = serial.open(@fromBackingInt(@intCast(1))) catch |err| switch (err) {
+        error.NotFound => {
+            std.log.err("Could not open serial port 2", .{});
+            return;
+        },
+
+        else => |e| return e,
+    };
     defer port.release();
 
     const allocator = ashet.process.mem.allocator();
