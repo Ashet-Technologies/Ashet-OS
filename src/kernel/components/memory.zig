@@ -254,14 +254,36 @@ pub const debug = struct {
 
         const items_per_line = 64;
 
+        const ColorScheme = struct {
+            red: []const u8,
+            yellow: []const u8,
+            gray: []const u8,
+            reset: []const u8,
+        };
+
+        const color_scheme: ColorScheme = if (ashet.Debug.ansi)
+            comptime .{
+                .red = ashet.utils.ansi.sgi(.fg_bright_red),
+                .yellow = ashet.utils.ansi.sgi(.fg_bright_yellow),
+                .gray = ashet.utils.ansi.sgi(.fg_gray),
+                .reset = ashet.utils.ansi.sgi(.reset),
+            }
+        else
+            .{
+                .red = "",
+                .yellow = "",
+                .gray = "",
+                .reset = "",
+            };
+
         if (protection.is_enabled()) {
             writer.writeAll("Legend:\r\n") catch {};
             writer.writeAll("       free ok: ' ' bad mprot: '!'\r\n") catch {};
             writer.writeAll("  read-only ok: '□' bad mprot: '◇'\r\n") catch {};
             writer.writeAll(" read-write ok: '▣' bad mprot: '◈'\r\n") catch {};
-            writer.writeAll("     no access: '\x1B[90m▓\x1B[0m'\r\n") catch {};
-            writer.writeAll("   read access: '\x1B[93m▓\x1B[0m'\r\n") catch {};
-            writer.writeAll("  write access: '\x1B[91m▓\x1B[0m'\r\n") catch {};
+            writer.print("     no access: '{s}▓{s}'\r\n", .{ color_scheme.gray, color_scheme.reset }) catch {};
+            writer.print("   read access: '{s}▓{s}'\r\n", .{ color_scheme.yellow, color_scheme.reset }) catch {};
+            writer.print("  write access: '{s}▓{s}'\r\n", .{ color_scheme.red, color_scheme.reset }) catch {};
         } else {
             writer.writeAll("Legend:\r\n") catch {};
             writer.writeAll("       free: ' '\r\n") catch {};
@@ -272,12 +294,12 @@ pub const debug = struct {
         while (i < page_manager.pageCount()) : (i += 1) {
             if (i % items_per_line == 0) {
                 if (i > 0) {
-                    writer.writeAll("\x1B[0m]") catch {};
+                    writer.print("{s}]", .{color_scheme.reset}) catch {};
                 }
                 writer.print("\r\n0x{X:0>8}: [", .{page_manager.region.base + i * page_size}) catch {};
             }
 
-            const page: RawPageStorageManager.Page = @enumFromInt(i);
+            const page: RawPageStorageManager.Page = @fromBackingInt(@intCast(i));
 
             const is_free = page_manager.isFree(page);
             if (is_free) {
@@ -289,11 +311,11 @@ pub const debug = struct {
 
                 writer.writeAll(
                     if (info.was_written)
-                        "\x1B[91m" // write => red
+                        color_scheme.red // write => red
                     else if (info.was_accessed)
-                        "\x1B[93m" // read => yellow
+                        color_scheme.yellow // read => yellow
                     else
-                        "\x1B[90m", // untouched => gray
+                        color_scheme.gray, // untouched => gray
                 ) catch {};
 
                 break :blk switch (info.protection) {
@@ -309,7 +331,7 @@ pub const debug = struct {
             writer.writeAll(sigil) catch {};
         }
 
-        writer.writeAll("\x1B[0m]\r\n") catch {};
+        writer.print("{s}]\r\n", .{color_scheme.reset}) catch {};
 
         // for (page_manager.bitmap(), 0..) |item, index| {
         //     writer.print("{X:0>4}: {b:0>32}\r\n", .{ index, item }) catch {};

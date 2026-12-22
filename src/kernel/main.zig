@@ -427,6 +427,9 @@ pub const global_hotkeys = struct {
 extern fn hang() callconv(.c) noreturn;
 
 pub const Debug = struct {
+    /// `std.log` uses ansi coloring
+    pub var ansi: bool = true;
+
     var trace_loc: std.builtin.SourceLocation = undefined;
 
     pub inline fn setTraceLoc(loc: std.builtin.SourceLocation) void {
@@ -562,8 +565,6 @@ fn kernel_log_fn(
     comptime format: []const u8,
     args: anytype,
 ) void {
-    const ansi = true;
-
     const scope_name = @tagName(scope);
 
     if (@hasDecl(log_levels, scope_name)) {
@@ -573,16 +574,19 @@ fn kernel_log_fn(
         kernel_log_once(scope);
     }
 
-    const color_code = comptime if (ansi)
+    const color_code = if (Debug.ansi)
         switch (message_level) {
-            .err => utils.ansi.sgi(.fg_bright_red),
-            .warn => utils.ansi.sgi(.fg_bright_yellow),
-            .info => utils.ansi.sgi(.fg_bright_white),
-            .debug => utils.ansi.sgi(.fg_white),
+            .err => comptime utils.ansi.sgi(.fg_bright_red),
+            .warn => comptime utils.ansi.sgi(.fg_bright_yellow),
+            .info => comptime utils.ansi.sgi(.fg_bright_white),
+            .debug => comptime utils.ansi.sgi(.fg_white),
         }
     else
         "";
-    const postfix = comptime if (ansi) utils.ansi.sgi(.reset) else ""; // reset terminal properties
+    const postfix = if (Debug.ansi)
+        comptime utils.ansi.sgi(.reset)
+    else
+        ""; // reset terminal properties
 
     const level_txt = comptime switch (message_level) {
         .err => "E",
@@ -639,7 +643,7 @@ fn kernel_log_fn(
         }) catch unreachable;
 
         Debug.indent_writer(count.fullCount()).print(format, args) catch return;
-        Debug.writer().print(postfix ++ "{s}\r\n", .{isr_suffix}) catch return;
+        Debug.writer().print("{s}{s}\r\n", .{ postfix, isr_suffix }) catch return;
     }
 }
 

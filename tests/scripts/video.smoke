@@ -1,0 +1,8 @@
+lua-load ./video.lua
+lua-call check_outputs
+lua-call check_enumeration_bounds
+lua-call check_acquisition
+lua-call check_vblank
+lua-call check_writes
+lua-call check_mappings
+lua-call check_present

@@ -1,0 +1,118 @@
+local video = ashet.video
+local primary = video.VideoOutputID.primary
+local invalid_id = enum.from_value(video.VideoOutputID, 0xffff)
+local BufferKind = video.BufferKind
+local BufferMappingSupport = video.OutputProperties.BufferMappingSupport
+local immediate = video.PresentMode.immediate
+local properties, output, released_output, back_buffer
+
+local function fails_with(operation, expected, action, ...)
+    local ok, message = pcall(action, ...)
+    local prefix = "ashet.video." .. operation .. ": " .. expected .. " ("
+    assert(
+        not ok and tostring(message):sub(1, #prefix) == prefix,
+        operation .. " expected " .. expected .. ", got " .. (ok and "success" or tostring(message))
+    )
+end
+
+function check_outputs()
+    assert(video.enumerate(nil) == 1, "expected one hosted video output")
+    local ids = rpc.Buffer(video.VideoOutputID, 1)
+    ids[1] = invalid_id
+    assert(video.enumerate(ids) == 1, "enumerate returned the wrong count")
+    assert(ids[1] == primary, "enumerate returned the wrong output ID")
+    rpc.free(ids)
+
+    properties = video.query_output(primary)
+    local size = properties.current_resolution
+    assert(size.width == 640 and size.height == 400, "expected a 640x400 hosted output")
+    assert(properties.flags.allows_partial_update, "hosted output should support partial updates")
+    assert(properties.flags.allows_unsynchronized_present or properties.flags.allows_synchronized_present,
+        "expected at least one supported presentation mode")
+    assert(properties.front_buffer_mapping == BufferMappingSupport.none, "unexpected hosted front buffer support")
+    assert(properties.back_buffer_mapping ~= BufferMappingSupport.none, "expected hosted back buffer support")
+    fails_with("query_output", "InvalidId", video.query_output, invalid_id)
+end
+
+function check_enumeration_bounds()
+    local id_size = rpc.sizeOf(video.VideoOutputID)
+    local sentinel = string.pack("<I2", invalid_id.value)
+    local storage = rpc.alloc(id_size, rpc.alignOf(video.VideoOutputID))
+    rpc.write(storage, sentinel)
+    assert(video.enumerate({ ptr = storage, len = 0 }) == 1, "zero capacity changed the output count")
+    assert(rpc.read(storage, id_size) == sentinel, "enumerate wrote past zero capacity")
+    rpc.free(storage)
+
+    local ids = rpc.Buffer(video.VideoOutputID, 2)
+    rpc.memset(ids, { invalid_id, invalid_id })
+    assert(video.enumerate(ids) == 1, "extra capacity changed the output count")
+    assert(ids[1] == primary and ids[2] == invalid_id, "enumerate changed the unused output slot")
+    rpc.free(ids)
+end
+
+function check_acquisition()
+    fails_with("acquire", "InvalidId", video.acquire, invalid_id)
+    released_output = video.acquire(primary)
+    fails_with("acquire", "OutputInUse", video.acquire, primary)
+    ashet.resources.release(released_output)
+    fails_with("get_resolution", "InvalidHandle", video.get_resolution, released_output)
+
+    output = video.acquire(primary)
+    local size = video.get_resolution(output)
+    assert(size.width == properties.current_resolution.width and size.height == properties.current_resolution.height,
+        "get_resolution disagrees with query_output")
+end
+
+function check_vblank()
+    fails_with("WaitForVBlank", "InvalidHandle", video.WaitForVBlank, released_output)
+    video.WaitForVBlank(output)
+    video.WaitForVBlank(output)
+end
+
+function check_writes()
+    local destination = ashet.Rectangle { x = 1, y = 1, width = 2, height = 2 }
+    local pixels = rpc.Buffer(ashet.Color, 5)
+    local red = ashet.Color { hue = 0, value = 7, saturation = 3 }
+    local blue = ashet.Color { hue = 5, value = 7, saturation = 3 }
+    rpc.memset(pixels, { red, blue, red, blue, red })
+
+    -- With stride 3, the last row only needs its two visible pixels.
+    video.WritePixels(output, destination, pixels, 3, immediate)
+    local empty = ashet.Rectangle { x = 1, y = 1, width = 0, height = 0 }
+    video.WritePixels(output, empty, { ptr = 0, len = 0 }, 0, immediate)
+
+    local outside = ashet.Rectangle { x = properties.current_resolution.width, y = 1, width = 2, height = 2 }
+    fails_with("WritePixels", "InvalidRegion", video.WritePixels, output, outside, pixels, 3, immediate)
+    fails_with("WritePixels", "InvalidStride", video.WritePixels, output, destination, pixels, 1, immediate)
+    fails_with("WritePixels", "BufferSize", video.WritePixels, output, destination, rpc.slice(pixels, 1, 4), 3, immediate)
+    fails_with("WritePixels", "InvalidHandle", video.WritePixels, released_output, destination, pixels, 3, immediate)
+    rpc.free(pixels)
+end
+
+function check_mappings()
+    
+    fails_with("create_buffer_mapping", "InvalidHandle", video.create_buffer_mapping, released_output, BufferKind.back_buffer)
+    back_buffer = video.create_buffer_mapping(output, BufferKind.back_buffer)
+    fails_with("get_video_memory", "InvalidHandle", video.get_video_memory, output)
+
+    local memory = video.get_video_memory(back_buffer)
+    local size = properties.current_resolution
+    assert(memory.width == size.width and memory.height == size.height, "invalid mapped dimensions")
+    assert(memory.base ~= 0 and memory.stride >= memory.width, "invalid mapped address or stride")
+    
+    local red = ashet.Color { hue = 0, value = 7, saturation = 3 }
+    local pixel = string.char(bitstruct.to_int(ashet.Color, red))
+    local second_row = memory.base + memory.stride * rpc.sizeOf(ashet.Color)
+    rpc.write(second_row, pixel)
+    assert(rpc.read(second_row, #pixel) == pixel, "mapped pixel could not be read back")
+
+    fails_with("create_buffer_mapping", "AlreadyExists", video.create_buffer_mapping, output, BufferKind.back_buffer)
+    fails_with("create_buffer_mapping", "Unsupported", video.create_buffer_mapping, output, BufferKind.front_buffer)
+end
+
+function check_present()
+    video.Present(back_buffer, immediate)
+    ashet.resources.release(output)
+    fails_with("get_video_memory", "InvalidHandle", video.get_video_memory, back_buffer)
+    fails_with("Present", "InvalidHandle", video.Present, back_buffer, immediate)
+end

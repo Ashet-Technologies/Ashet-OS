@@ -11,7 +11,7 @@ const lua = @import("lua.zig");
 
 const Allocator = std.mem.Allocator;
 
-const ready_marker = "classic desktop ready!";
+const ready_marker = "main: start application successfully loaded!";
 const panic_marker = "panic:";
 const poll_ms = 20;
 const mouse_interval_ms = 16;
@@ -32,7 +32,7 @@ pub fn Runner(comptime Backend: type) type {
         lua_vm: lua.VM = .{},
 
         // Set when an error needs to be attributed to a statement or pattern.
-        location: ?dsl.Location = null,
+        statement: ?*const dsl.Statement = null,
         console_pattern: ?[]const u8 = null,
 
         keymap: []const u8 = "de",
@@ -73,8 +73,8 @@ pub fn Runner(comptime Backend: type) type {
         }
 
         fn execute(self: *Self, statements: []const dsl.Statement, deadline: i64) anyerror!void {
-            for (statements) |statement| {
-                self.location = statement.location;
+            for (statements) |*statement| {
+                self.statement = statement;
                 self.console_pattern = null;
 
                 try self.pulse(deadline, error.ScriptTimeout);

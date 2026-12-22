@@ -516,8 +516,11 @@ fn get_one_synthetic_vblank_event() bool {
 pub fn enumerate(maybe_ids: ?[]OutputID) usize {
     if (maybe_ids) |ids| {
         const count = @min(ids.len, video_outputs.len);
-        for (ids, 0..count) |*id, index| {
+        for (ids[0..count], 0..count) |*id, index| {
             id.* = @fromBackingInt(@intCast(index));
+        }
+        for (ids[count..]) |*id| {
+            id.* = comptime @fromBackingInt(std.math.maxInt(std.meta.BackingInt(OutputID)));
         }
     }
     return video_outputs.len;

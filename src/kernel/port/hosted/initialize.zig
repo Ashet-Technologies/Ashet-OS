@@ -23,7 +23,7 @@ const hw = struct {
 };
 
 const KernelOptions = struct {
-    //
+    @"no-color": bool = false,
 };
 
 pub var kernel_options: KernelOptions = .{};
@@ -117,6 +117,10 @@ pub fn initialize(comptime video_drivers: std.StaticStringMap(VideoDriverCtor)) 
 
     const cli = args_parser.parseForCurrentProcess(KernelOptions, process_init, .print) catch std.process.exit(1);
     kernel_options = cli.options;
+
+    if (kernel_options.@"no-color") {
+        ashet.Debug.ansi = false;
+    }
 
     for (cli.positionals) |arg| {
         var iter = std.mem.splitScalar(u8, arg, ';');

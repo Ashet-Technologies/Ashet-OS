@@ -67,17 +67,19 @@ pub const Config = struct {
         return result;
     }
 
-    /// Builds hosted launch arguments and adds COM1 and COM2 for an RPC run.
+    /// Builds hosted launch arguments with plain logs and adds COM1 and COM2 for an RPC run.
     pub fn hosted_argv(self: Config, allocator: std.mem.Allocator, mode: Hosted.LaunchMode, input_endpoint: std.Io.net.IpAddress, video_endpoint: std.Io.net.IpAddress, serial_port: ?u16) ![][]const u8 {
         const wine = mode == .wine;
         const prefix_len: usize = if (wine) 1 else 0;
-        const device_start = prefix_len + 1 + self.args.len;
+        const profile_args_start = prefix_len + 2;
+        const device_start = profile_args_start + self.args.len;
         const result = try allocator.alloc([]const u8, device_start + @as(usize, if (serial_port != null) 4 else 2));
         errdefer allocator.free(result);
 
         if (wine) result[0] = "wine";
         result[prefix_len] = self.executable;
-        for (self.args, result[prefix_len + 1 ..][0..self.args.len]) |arg, *slot| {
+        result[prefix_len + 1] = "--no-color";
+        for (self.args, result[profile_args_start..device_start]) |arg, *slot| {
             slot.* = arg.literal;
             if (serial_port != null and (std.mem.startsWith(u8, arg.literal, "serial;") or std.mem.eql(u8, arg.literal, "serial")))
                 return error.ConflictingHostedSerialDevice;
