@@ -80,7 +80,7 @@ pub const VideoDevice = struct {
     };
 
     pub const VBlankFunctions = struct {
-        get_one_vblank_event_fn: *const fn (*ashet.drivers.Driver) bool, // TODO(gpu_support): Go through all drivers and see which actually support this
+        get_one_vblank_event_fn: *const fn (*ashet.drivers.Driver) bool,
     };
 
     get_properties_fn: *const fn (*ashet.drivers.Driver) DeviceProperties,
@@ -203,12 +203,6 @@ pub const Output = struct {
 
     buffer_mappings: std.EnumArray(ashet.abi.video.BufferKind, ?*BufferMapping) = .initFill(null),
 
-    supports_partial_update: bool = true, // TODO(gpu_support): Query this from the driver
-
-    /// If true, the kernel will automatically flush the screen in a background process.
-    auto_flush: bool = true, // TODO: Fix this
-    flush_required: bool = false,
-
     video_driver: *ashet.drivers.VideoDevice,
     properties: DeviceProperties,
 
@@ -237,7 +231,7 @@ pub const Output = struct {
             return error.InvalidRegion;
         }
 
-        if (!output.supports_partial_update and !destination.eql(screen_rect)) {
+        if (!output.properties.flags.allows_partial_update and !destination.eql(screen_rect)) {
             // No partial updates allowed
             return error.InvalidOperation;
         }
@@ -373,8 +367,24 @@ pub const BufferMapping = struct {
     pub const destroy = Destructor.destroy;
 
     fn _destroy(mapping: *BufferMapping) void {
+        // TODO(work/gpu_support): Destroying an explicitly BufferMapping resources
+        //                         must not destroy the internally existing shared
+        //                         mapped framebuffers:
+        //                         resources.destroy() will do that right now tho.
+
         if (mapping.linked_framebuffers.len > 0) {
-            @panic("BufferMapping.destroy: missing framebuffer invalidation"); // TODO(gpu_support): Refactor into a list of framebuffers and invalidate the framebuffer resources as well
+            // If we have any linked framebuffer resources, invalidate them
+            // as the mapping is also gone:
+
+            var prev_count = mapping.linked_framebuffers.len;
+            while (mapping.linked_framebuffers.first) |head| {
+                // Destroy
+                ashet.graphics.Framebuffer.from_link(head).destroy();
+                prev_count -= 1;
+                std.debug.assert(mapping.linked_framebuffers.len == prev_count);
+            }
+            std.debug.assert(prev_count == 0);
+            std.debug.assert(mapping.linked_framebuffers.len == 0);
         }
 
         if (mapping.is_soft_buffer) {
@@ -395,6 +405,16 @@ pub const BufferMapping = struct {
         ashet.memory.type_pool(BufferMapping).free(mapping);
     }
 
+    /// Returns true if either an exclusive access (explicit buffer mapping) exists,
+    /// or a shared framebuffer.
+    pub fn has_any_user(mapping: *const BufferMapping) bool {
+        if (mapping.has_exclusive_user)
+            return true;
+        if (mapping.linked_framebuffers.len > 0)
+            return true;
+        return false;
+    }
+
     /// The raw exposed video memory. Writing to this will change the content
     /// on the screen.
     /// Memory is interpreted with the current video mode to produce an image.
@@ -412,7 +432,7 @@ pub const BufferMapping = struct {
     }
 
     pub fn remove_framebuffer_link(mapping: *BufferMapping, link: *FramebufferLink) void {
-        mapping.linked_framebuffers.append(link);
+        mapping.linked_framebuffers.remove(link);
     }
 
     pub fn get_resolution(mapping: *const BufferMapping) Resolution {
@@ -452,6 +472,14 @@ pub fn initialize() !void {
                 index,
                 output.get_resolution(),
             });
+
+            // TODO(gpu_support): Implement splash screen loading for all targets:
+            // ashet.video.load_splash_screen(.{
+            //     .base = &fb.framebuffer,
+            //     .width = 640,
+            //     .height = 400,
+            //     .stride = 640,
+            // });
         }
     }
     next_expected_synthetic_frame = ashet.time.Instant.now().add_ms(synthetic_frame_time_ms);

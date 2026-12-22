@@ -87,8 +87,6 @@ fn begin_write_pixels(
 ) void {
     const vd: *Virtio_GPU_Device = @alignCast(@fieldParentPtr("driver", driver));
 
-    // TODO(gpu_support): We can refactor this to directly convert the pixels into the expected virtio GPU format.
-
     ashet.video.utils.copy_pixels(
         u32,
         .{

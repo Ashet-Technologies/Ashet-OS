@@ -52,14 +52,6 @@ pub fn init(
         return error.DeviceUnresponsive;
     }
 
-    // TODO(gpu_support): This needs to wander into the kernel:
-    // ashet.video.load_splash_screen(.{
-    //     .base = &fb.framebuffer,
-    //     .width = 640,
-    //     .height = 400,
-    //     .stride = 640,
-    // });
-
     return fb;
 }
 

@@ -195,16 +195,21 @@ pub const Framebuffer = struct {
 
     pub const Type = union(ashet.abi.FramebufferType) {
         memory: Bitmap,
-        video: struct {
-            mapping: *ashet.video.BufferMapping,
-            link: ashet.video.BufferMapping.FramebufferLink = .{ .data = {} },
-        },
+        video: *ashet.video.BufferMapping,
         window: *ashet.gui.Window,
         widget: *ashet.gui.Widget,
     };
 
     system_resource: ashet.resources.SystemResource = .{ .type = .framebuffer },
     type: Type,
+    link: ashet.video.BufferMapping.FramebufferLink = .{ .data = {} },
+
+    pub fn from_link(link: *ashet.video.BufferMapping.FramebufferLink) *Framebuffer {
+        const fb: *Framebuffer = @fieldParentPtr("link", link);
+        std.debug.assert(fb.type == .video);
+        std.debug.assert(fb.type.video.linked_framebuffers.contains(link));
+        return fb;
+    }
 
     pub fn create_memory(width: u16, height: u16) error{SystemResources}!*Framebuffer {
         const stride: usize = std.mem.alignForward(usize, width, 64);
@@ -236,19 +241,20 @@ pub const Framebuffer = struct {
                 error.Unsupported, error.AlreadyExists => @panic("kernel bug: soft backbuffer sharing must always be supported"),
             };
         };
-        errdefer @panic("specific failure mode not supported yet"); // TODO(gpu_support): The mapping has to be destroyed iff no framebuffer shares exist and no exclusive user exists.
+        errdefer if (!mapping.has_any_user()) {
+            // The mapping has to be destroyed iff no framebuffer shares exist and no exclusive user exists.
+            mapping.destroy();
+        };
 
         const fb = ashet.memory.type_pool(Framebuffer).alloc() catch return error.SystemResources;
         errdefer ashet.memory.type_pool(Framebuffer).free(fb);
 
         fb.* = .{
-            .type = .{
-                .video = .{
-                    .mapping = mapping,
-                },
-            },
+            .type = .{ .video = mapping },
         };
-        mapping.add_framebuffer_link(&fb.type.video.link);
+
+        errdefer @compileError("No error must happen linking the framebuffer to the video output:");
+        mapping.add_framebuffer_link(&fb.link);
 
         return fb;
     }
@@ -283,9 +289,7 @@ pub const Framebuffer = struct {
                 const back_buffer = bmp.pixels[0 .. @as(usize, bmp.width) * bmp.stride];
                 ashet.memory.allocator.free(back_buffer);
             },
-            .video => |*video| {
-                video.mapping.remove_framebuffer_link(&video.link);
-            },
+            .video => |mapping| mapping.remove_framebuffer_link(&fb.link),
             .window => {},
             .widget => {},
         }
@@ -295,7 +299,7 @@ pub const Framebuffer = struct {
     pub fn get_size(fb: Framebuffer) Size {
         return switch (fb.type) {
             .memory => |mem| .new(mem.width, mem.height),
-            .video => |video| video.mapping.get_resolution(),
+            .video => |mapping| mapping.get_resolution(),
             .window => |win| win.size,
             .widget => |widget| widget.bounds.size(),
         };
@@ -317,8 +321,8 @@ pub const Framebuffer = struct {
                 .height = mem.height,
                 .stride = mem.stride,
             },
-            .video => |video| blk: {
-                const mem = video.mapping.get_video_memory();
+            .video => |mapping| blk: {
+                const mem = mapping.get_video_memory();
                 break :blk .{
                     .pixels = mem.base,
                     .height = mem.height,
@@ -408,7 +412,6 @@ fn initialize_system_fonts() !void {
 }
 
 fn initialize_system_fonts_impl() !void {
-
     system_fonts = .{};
 
     var fonts_dir = try libashet.fs.Directory.openDrive(.system, "system/fonts");
@@ -437,7 +440,6 @@ fn load_system_font(dir: libashet.fs.Directory, info: ashet.abi.FileInfo) !void 
 }
 
 fn load_system_font_data(dir: libashet.fs.Directory, info: ashet.abi.FileInfo, file_name: []const u8, font_name: []const u8) !void {
-
     const font_size = std.math.cast(usize, info.size) orelse return error.FileTooBig;
 
     var font_file = try dir.openFile(file_name, .read_only, .open_existing);
@@ -748,9 +750,8 @@ fn render_sync(call: *ashet.overlapped.AsyncCall, inputs: ashet.abi.draw.Render.
 
         switch (fb.type) {
             .memory => {}, // no-op, nothing to invalidate
-            .video => |vmem| {
-                const mapping = vmem.mapping;
-                const output = vmem.mapping.output;
+            .video => |mapping| {
+                const output = mapping.output;
 
                 const size = mapping.get_resolution();
 

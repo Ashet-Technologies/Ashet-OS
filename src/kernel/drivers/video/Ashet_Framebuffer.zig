@@ -31,15 +31,6 @@ pub fn init(
     framebuffer: *align(ashet.memory.page_size) volatile [256_000]Color,
 ) Ashet_Framebuffer {
     framebuffer.* = @splat(ashet.video.defaults.border_color);
-    ashet.video.load_splash_screen(.{
-        .base = @ptrCast(@volatileCast(framebuffer)),
-        .width = 640,
-        .height = 400,
-        .stride = 640,
-    });
-
-    control.flush = 1;
-
     return .{
         .control = control,
         .framebuffer = framebuffer,

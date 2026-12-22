@@ -53,12 +53,6 @@ pub fn create(allocator: std.mem.Allocator, comptime driver_name: []const u8, co
 
     // Setup the initial video contents
     @memset(vmem, ashet.video.defaults.border_color);
-    ashet.video.load_splash_screen(.{
-        .base = vmem.ptr,
-        .width = framebuffer.width,
-        .height = framebuffer.height,
-        .stride = framebuffer.width,
-    });
 
     driver.present();
 

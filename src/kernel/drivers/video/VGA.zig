@@ -41,13 +41,6 @@ pub fn init(vga: *VGA) !void {
 
     @memset(vmem, ashet.video.defaults.border_color);
 
-    ashet.video.load_splash_screen(.{
-        .base = vmem.ptr,
-        .width = width,
-        .height = height,
-        .stride = width,
-    });
-
     vga.* = VGA{
         .driver = .{
             .name = "VGA",
