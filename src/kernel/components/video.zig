@@ -265,14 +265,22 @@ pub const Output = struct {
 
     pub fn get_or_create_buffer_mapping(output: *Output, buffer_kind: BufferKind, sharing: MappingSharing) error{ SystemResources, Unsupported, AlreadyExists }!*BufferMapping {
         if (output.buffer_mappings.get(buffer_kind)) |mapping| {
+            std.log.info("re-used {t} {t} mapping (exclusive = {})", .{ sharing, buffer_kind, mapping.has_exclusive_user });
+
             switch (sharing) {
+                // when a shared buffer is requested (by e.g. an internal video framebuffer),
+                // we always accept the buffer mapping
                 .shared => {},
+
+                // Exclusive buffers are created with buffer mappings in mind,
+                // and these are mutually exclusive.
                 .exclusive => if (mapping.has_exclusive_user) {
                     return error.AlreadyExists;
                 } else {
                     mapping.has_exclusive_user = true;
                 },
             }
+
             return mapping;
         }
 
@@ -281,10 +289,10 @@ pub const Output = struct {
             // Front buffers always require hardware support, otherwise our changes
             // might not be directly visible.
             .front_buffer => {
-                if (has_hw_support) {
+                if (!has_hw_support) {
                     return error.Unsupported;
                 }
-                break :blk false;
+                break :blk true;
             },
 
             // We can always create a backbuffer through software emulation if we
@@ -325,6 +333,9 @@ pub const Output = struct {
                 .shared => false,
             },
         };
+
+        std.debug.assert(output.buffer_mappings.get(buffer_kind) == null);
+        output.buffer_mappings.set(buffer_kind, mapping);
 
         return mapping;
     }
