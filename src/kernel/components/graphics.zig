@@ -773,6 +773,7 @@ fn render_sync(call: *ashet.overlapped.AsyncCall, inputs: ashet.abi.draw.Render.
                     call.resource_owner,
                     call.context,
                     &write_pixels_call.arc,
+                    null,
                 ) catch |err| return switch (err) {
                     error.AlreadyScheduled => unreachable,
                     error.SystemResources => |e| e,

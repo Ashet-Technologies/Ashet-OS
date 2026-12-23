@@ -56,6 +56,10 @@ pub const VideoMemory = struct {
     ///       a byte offset.
     stride: usize,
 
+    pub fn get_slice(vm: VideoMemory, size: ashet.abi.Size) []align(1) Color {
+        return vm.base[0 .. @as(usize, size.height -| 1) * vm.stride + size.width];
+    }
+
     comptime {
         std.debug.assert(@sizeOf(Color) == 1);
     }
@@ -76,6 +80,13 @@ pub const VideoDevice = struct {
         destroy_mapped_buffer_fn: *const fn (
             driver: *ashet.drivers.Driver,
             buffer: BufferKind,
+        ) void,
+
+        begin_present_buffer_fn: *const fn (
+            driver: *ashet.drivers.Driver,
+            call: *ashet.overlapped.AsyncCall,
+            mapping: *BufferMapping,
+            mode: PresentMode,
         ) void,
     };
 
@@ -115,7 +126,7 @@ pub const VideoDevice = struct {
         }
     }
 
-    fn create_mapped_buffer(
+    pub fn create_mapped_buffer(
         vd: *VideoDevice,
         buffer: BufferKind,
     ) error{ SystemResources, Unsupported }!void {
@@ -123,7 +134,7 @@ pub const VideoDevice = struct {
         return fns.create_mapped_buffer_fn(ashet.drivers.resolveDriver(.video, vd), buffer);
     }
 
-    fn get_mapped_buffer(
+    pub fn get_mapped_buffer(
         vd: *VideoDevice,
         buffer: BufferKind,
     ) VideoMemory {
@@ -131,7 +142,7 @@ pub const VideoDevice = struct {
         return fns.get_mapped_buffer_fn(ashet.drivers.resolveDriver(.video, vd), buffer);
     }
 
-    fn destroy_mapped_buffer(
+    pub fn destroy_mapped_buffer(
         vd: *VideoDevice,
         buffer: BufferKind,
     ) void {
@@ -139,7 +150,7 @@ pub const VideoDevice = struct {
         return fns.destroy_mapped_buffer_fn(ashet.drivers.resolveDriver(.video, vd), buffer);
     }
 
-    fn begin_write_pixels(
+    pub fn begin_write_pixels(
         vd: *VideoDevice,
         call: *ashet.overlapped.AsyncCall,
         rectangle: Rectangle,
@@ -155,6 +166,16 @@ pub const VideoDevice = struct {
             stride,
             mode,
         );
+    }
+
+    pub fn begin_present_buffer(
+        vd: *VideoDevice,
+        call: *ashet.overlapped.AsyncCall,
+        mapping: *BufferMapping,
+        mode: PresentMode,
+    ) void {
+        const fns = vd.mapping_fns orelse @panic("kernel bug: should never be called when unsupported.");
+        return fns.begin_present_buffer_fn(ashet.drivers.resolveDriver(.video, vd), call, mapping, mode);
     }
 
     pub fn default_create_mapped_buffer_front(
@@ -197,7 +218,7 @@ pub const VideoDevice = struct {
 };
 
 pub const Output = struct {
-    pub const Destructor = ashet.resources.Destructor(@This(), _noop);
+    pub const Destructor = ashet.resources.Destructor(@This(), _destroy_internal);
 
     system_resource: ashet.resources.SystemResource = .{ .type = .video_video_output },
 
@@ -210,7 +231,18 @@ pub const Output = struct {
         .wakeup_thread = null,
     },
 
-    fn _noop(_: *Output) void {}
+    fn _destroy_internal(output: *Output) void {
+        logger.warn("destroy Output...", .{});
+
+        for (&output.buffer_mappings.values) |*mapping_ptr| {
+            const mapping: *BufferMapping = mapping_ptr.* orelse continue;
+            mapping.destroy();
+            mapping_ptr.* = null;
+        }
+
+        // Do not destroy the "Output" resource, as it's a device
+        // resource and not ephemeral.
+    }
 
     pub fn get_resolution(output: *const Output) Resolution {
         return output.properties.resolution;
@@ -259,6 +291,59 @@ pub const Output = struct {
             stride,
             mode,
         );
+    }
+
+    pub fn begin_present_buffer(output: *Output, call: *ashet.overlapped.AsyncCall, mapping: *BufferMapping, mode: ashet.abi.video.PresentMode) void {
+        std.debug.assert(output.buffer_mappings.get(mapping.kind) == mapping);
+
+        if (!mapping.is_soft_buffer) {
+            // For hardware-mapped buffers, we just put responsibility
+            // into the hand of the driver.
+            return output.video_driver.begin_present_buffer(call, mapping, mode);
+        }
+
+        if (mapping.present_write_pixels_scheduled) {
+            return call.finalize(ashet.abi.video.Present, error.AlreadyScheduled);
+        }
+
+        // For software buffers, we have to invoke an internal "write pixels"
+        // on behalf of the caller to forward the pixels.
+
+        const size = mapping.output.properties.resolution;
+        mapping.present_write_pixels = .init(
+            undefined, // we already have resolved the video output
+            .new(.zero, size),
+            mapping.video_memory.get_slice(size),
+            mapping.video_memory.stride,
+            mode,
+        );
+        mapping.present_write_pixels_scheduled = true;
+        mapping.present_write_pixels.arc.tag = @intFromPtr(call); // safe original call
+
+        ashet.overlapped.schedule(
+            call.resource_owner,
+            call.context,
+            &mapping.present_write_pixels.arc,
+            .init(*BufferMapping, end_present_buffer, mapping),
+        ) catch |err| switch (err) {
+            //  prevented by present_write_pixels_scheduled
+            error.AlreadyScheduled => unreachable,
+
+            error.SystemResources => @panic("TODO: Handle this system resource exhaustion gracefully"), // TODO(work/gpu_rework)
+        };
+    }
+
+    /// Continuation for the `begin_present_buffer` for software-mapped
+    /// buffers that are implemented through `WritePixels`.
+    fn end_present_buffer(mapping: *BufferMapping, pixels_call: *ashet.overlapped.AsyncCall) void {
+        _ = pixels_call;
+
+        std.debug.assert(mapping.present_write_pixels_scheduled == true);
+
+        const present_call: *ashet.overlapped.AsyncCall = @ptrFromInt(mapping.present_write_pixels.arc.tag); // restore original call
+        mapping.present_write_pixels = undefined;
+        mapping.present_write_pixels_scheduled = false;
+        present_call.finalize(ashet.abi.video.Present, .{});
     }
 
     pub const MappingSharing = enum { shared, exclusive };
@@ -375,9 +460,13 @@ pub const BufferMapping = struct {
 
     video_memory: VideoMemory,
 
+    present_write_pixels: ashet.abi.video.WritePixels = undefined,
+    present_write_pixels_scheduled: bool = false,
+
     pub const destroy = Destructor.destroy;
 
     fn _destroy(mapping: *BufferMapping) void {
+        logger.warn("destroy BufferMapping...", .{});
         // TODO(work/gpu_support): Destroying an explicitly BufferMapping resources
         //                         must not destroy the internally existing shared
         //                         mapped framebuffers:
@@ -404,8 +493,6 @@ pub const BufferMapping = struct {
 
             const buffer = mapping.video_memory.base[0..total_size];
             ashet.memory.page_allocator.free(buffer);
-
-            @panic("not implemented yet");
         } else {
             mapping.output.video_driver.destroy_mapped_buffer(mapping.kind);
         }
@@ -572,9 +659,19 @@ pub fn write_pixels_async(call: *ashet.overlapped.AsyncCall, inputs: ashet.abi.v
 }
 
 pub fn present_async(call: *ashet.overlapped.AsyncCall, inputs: ashet.abi.video.Present.Inputs) void {
-    _ = call;
-    _ = inputs;
-    @panic("TODO: present_async!");
+    const owner = call.resource_owner;
+    const mapping: *BufferMapping = ashet.resources.resolve(BufferMapping, owner, inputs.buffer.as_resource()) catch |err| {
+        logger.warn("process {f} used invalid buffer mapping handle {f}: {s}", .{ owner, inputs.buffer, @errorName(err) });
+        return call.finalize(ashet.abi.video.Present, error.InvalidHandle);
+    };
+    const output = mapping.output;
+    const mode = inputs.mode;
+
+    return output.begin_present_buffer(
+        call,
+        mapping,
+        mode,
+    );
 }
 
 pub fn query_output(output_id: ashet.abi.video.VideoOutputID) error{ Gone, InvalidId }!ashet.abi.video.OutputProperties {

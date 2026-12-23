@@ -2575,6 +2575,10 @@
     {
       "fqn": "video.OutputProperties.BufferMappingSupport",
       "uid": 644
+    },
+    {
+      "fqn": "video.Present.AlreadyScheduled",
+      "uid": 645
     }
   ]
 }

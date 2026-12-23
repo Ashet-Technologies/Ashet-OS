@@ -766,6 +766,9 @@ namespace video {
 
         /// `buffer` is not a valid buffer mapping resource.
         error InvalidHandle;
+
+        /// Another @`Present` operation is already scheduled.
+        error AlreadyScheduled;
     }
 
     /// A descriptor of memory-accessible pixel buffer.

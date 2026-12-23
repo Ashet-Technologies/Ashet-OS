@@ -53,6 +53,7 @@ pub fn init(vga: *VGA) !void {
                         .create_mapped_buffer_fn = ashet.video.VideoDevice.default_create_mapped_buffer_front,
                         .get_mapped_buffer_fn = get_mapped_buffer,
                         .destroy_mapped_buffer_fn = ashet.video.VideoDevice.destroy_mapped_buffer_noop,
+                        .begin_present_buffer_fn = present_buffer,
                     },
 
                     .vblank_fns = switch (vblank_irq_support) {
@@ -90,6 +91,28 @@ fn get_one_vblank_event(driver: *Driver) bool {
     const vd: *VGA = @alignCast(@fieldParentPtr("driver", driver));
     _ = vd;
     return readAndResetIrq();
+}
+
+fn present_buffer(
+    driver: *ashet.drivers.Driver,
+    call: *ashet.overlapped.AsyncCall,
+    mapping: *ashet.video.BufferMapping,
+    mode: ashet.abi.video.PresentMode,
+) void {
+    const vd: *VGA = @alignCast(@fieldParentPtr("driver", driver));
+
+    _ = vd;
+    _ = mapping;
+
+    switch (mode) {
+        .dont_care, .immediate => {},
+
+        // TODO(gpu_support): This is blocking, which is really *not nice*, but it's a kind of viable
+        //                    solution for a first draft.
+        .vblank => wait_for_vsync(),
+    }
+
+    call.finalize(ashet.abi.video.Present, .{});
 }
 
 fn get_mapped_buffer(driver: *Driver, buffer: ashet.video.BufferKind) ashet.video.VideoMemory {

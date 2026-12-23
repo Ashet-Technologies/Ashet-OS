@@ -3,7 +3,7 @@ local primary = video.VideoOutputID.primary
 local invalid_id = enum.from_value(video.VideoOutputID, 0xffff)
 local BufferKind = video.BufferKind
 local BufferMappingSupport = video.OutputProperties.BufferMappingSupport
-local immediate = video.PresentMode.immediate
+local PresentMode = video.PresentMode
 local properties, output, released_output, back_buffer
 
 local function fails_with(operation, expected, action, ...)
@@ -77,15 +77,15 @@ function check_writes()
     rpc.memset(pixels, { red, blue, red, blue, red })
 
     -- With stride 3, the last row only needs its two visible pixels.
-    video.WritePixels(output, destination, pixels, 3, immediate)
+    video.WritePixels(output, destination, pixels, 3, PresentMode.immediate)
     local empty = ashet.Rectangle { x = 1, y = 1, width = 0, height = 0 }
-    video.WritePixels(output, empty, { ptr = 0, len = 0 }, 0, immediate)
+    video.WritePixels(output, empty, { ptr = 0, len = 0 }, 0, PresentMode.immediate)
 
     local outside = ashet.Rectangle { x = properties.current_resolution.width, y = 1, width = 2, height = 2 }
-    fails_with("WritePixels", "InvalidRegion", video.WritePixels, output, outside, pixels, 3, immediate)
-    fails_with("WritePixels", "InvalidStride", video.WritePixels, output, destination, pixels, 1, immediate)
-    fails_with("WritePixels", "BufferSize", video.WritePixels, output, destination, rpc.slice(pixels, 1, 4), 3, immediate)
-    fails_with("WritePixels", "InvalidHandle", video.WritePixels, released_output, destination, pixels, 3, immediate)
+    fails_with("WritePixels", "InvalidRegion", video.WritePixels, output, outside, pixels, 3, PresentMode.immediate)
+    fails_with("WritePixels", "InvalidStride", video.WritePixels, output, destination, pixels, 1, PresentMode.immediate)
+    fails_with("WritePixels", "BufferSize", video.WritePixels, output, destination, rpc.slice(pixels, 1, 4), 3, PresentMode.immediate)
+    fails_with("WritePixels", "InvalidHandle", video.WritePixels, released_output, destination, pixels, 3, PresentMode.immediate)
     rpc.free(pixels)
 end
 
@@ -111,8 +111,13 @@ function check_mappings()
 end
 
 function check_present()
-    video.Present(back_buffer, immediate)
+    video.Present(back_buffer, PresentMode.immediate)
+end
+
+function check_implicit_delete()
+    ashet.process.debug.write_log(ashet.LogLevel.err, "before release") 
     ashet.resources.release(output)
+    ashet.process.debug.write_log(ashet.LogLevel.err, "after release") 
     fails_with("get_video_memory", "InvalidHandle", video.get_video_memory, back_buffer)
-    fails_with("Present", "InvalidHandle", video.Present, back_buffer, immediate)
+    fails_with("Present", "InvalidHandle", video.Present, back_buffer, PresentMode.immediate)
 end

@@ -419,7 +419,7 @@ pub const syscalls = struct {
         pub fn schedule(async_call: *abi.overlapped.ARC) error{ SystemResources, AlreadyScheduled }!void {
             const proc = get_current_process();
 
-            return try ashet.overlapped.schedule(proc, &proc.async_context, async_call);
+            return try ashet.overlapped.schedule(proc, &proc.async_context, async_call, null);
         }
 
         pub fn await_completion(completed: []*abi.overlapped.ARC, options: abi.Await_Options) error{Unscheduled}!usize {
