@@ -210,6 +210,35 @@ pub const FeatureSet = enum(u64) {
     pub fn get_high_bits(set: FeatureSet) u32 {
         return @truncate(@backingInt(set) >> 32);
     }
+
+    pub fn format(fs: FeatureSet, writer: *std.Io.Writer) !void {
+        if (fs == .empty) {
+            try writer.writeAll("virtio.FeatureSet.empty");
+            return;
+        }
+
+        try writer.writeAll("virtio.FeatureSet(");
+
+        var any = false;
+        for (0..64) |i| {
+            const flag: FeatureFlag = @fromBackingInt(@intCast(i));
+            if (!fs.contains(flag))
+                continue;
+
+            if (any) {
+                try writer.writeAll(" | ");
+            }
+            any = true;
+
+            if (std.enums.tagName(FeatureFlag, flag)) |tag| {
+                try writer.writeAll(tag);
+            } else {
+                try writer.print("(1<<{})", .{i});
+            }
+        }
+
+        try writer.writeAll(")");
+    }
 };
 
 pub const FeatureFlag = enum(u6) {

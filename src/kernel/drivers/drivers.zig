@@ -474,7 +474,7 @@ pub fn scanVirtioDevices(allocator: std.mem.Allocator, comptime cfg: VirtIoConfi
             .block => installVirtioDriver(block.Virtio_Block_Device, allocator, index, regs) catch |err| {
                 logger.err("failed to initialize block @ 0x{X:0>8}: {s}", .{ @intFromPtr(regs), @errorName(err) });
             },
-            .console => installVirtioDriver(serial.Virtio_Console_Device, allocator, index, regs) catch |err| {
+            .console => _ = serial.Virtio_Console_Device.init(allocator, index, regs) catch |err| {
                 logger.err("failed to initialize console @ 0x{X:0>8}: {s}", .{ @intFromPtr(regs), @errorName(err) });
             },
             else => logger.warn("Found unsupported virtio device: {s}", .{@tagName(regs.device_id)}),
