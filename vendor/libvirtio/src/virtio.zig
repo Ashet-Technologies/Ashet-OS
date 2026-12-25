@@ -12,6 +12,7 @@ pub const gpu = @import("gpu.zig");
 pub const input = @import("input.zig");
 pub const network = @import("network.zig");
 pub const block = @import("block.zig");
+pub const console = @import("console.zig");
 
 pub const ControlRegs = extern struct {
     pub const expected_magic: u32 = @bitCast(@as([4]u8, "virt".*));
@@ -63,6 +64,7 @@ pub const ControlRegs = extern struct {
         input: input.Config,
         network: network.Config,
         block: block.Config,
+        console: console.Config,
     };
 
     pub fn isLegacy(regs: *volatile ControlRegs) bool {

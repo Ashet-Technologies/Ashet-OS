@@ -57,7 +57,7 @@ test "QEMU profile preserves argument order and symbol paths" {
     var parser: config.Parser = .{ .allocator = allocator, .source = source };
     const profile = try parser.parse();
     try testing.expect(profile.has_rpc);
-    const args = try profile.argv(allocator, "unix:/syslog,server=off", "unix:/qmp,server=off", "unix:/rpc,server=off");
+    const args = try profile.argv(allocator, "/syslog", "/qmp", "/rpc");
 
     const expected = [_][]const u8{
         "./tools/my qemu",
@@ -78,11 +78,40 @@ test "QEMU profile preserves argument order and symbol paths" {
     }
     var without_rpc = expected;
     without_rpc[4] = "null";
-    try testing.expectEqualDeep(&without_rpc, try profile.argv(allocator, "unix:/syslog,server=off", "unix:/qmp,server=off", null));
+    try testing.expectEqualDeep(&without_rpc, try profile.argv(allocator, "/syslog", "/qmp", null));
 
     try testing.expectEqual(2, profile.symbols.count());
     try testing.expectEqualStrings("debug/init # test.elf", profile.symbols.get("init.ashex").?);
     try testing.expectEqualStrings("debug/kernel.elf", profile.symbols.get("kernel").?);
+}
+
+test "QEMU profile defines the named RPC chardev with or without a Lua client" {
+    const source =
+        \\[system]
+        \\driver=qemu
+        \\[qemu]
+        \\exe=qemu
+        \\arg=-serial $SYSLOG
+        \\arg=-chardev $RPC,id=rpc_dev
+        \\arg=-device virtserialport,chardev=rpc_dev
+        \\arg=-qmp $QMP
+    ;
+
+    var arena = std.heap.ArenaAllocator.init(testing.allocator);
+    defer arena.deinit();
+
+    const allocator = arena.allocator();
+    var parser: config.Parser = .{ .allocator = allocator, .source = source };
+    const profile = try parser.parse();
+    try testing.expect(profile.has_rpc);
+
+    const enabled = try profile.argv(allocator, "/syslog", "/qmp", "/rpc");
+    const disabled = try profile.argv(allocator, "/syslog", "/qmp", null);
+    try testing.expectEqualStrings("-chardev", enabled[3]);
+    try testing.expectEqualStrings("socket,id=rpc_dev,path=/rpc,server=off", enabled[4]);
+    try testing.expectEqualStrings("null,id=rpc_dev", disabled[4]);
+    try testing.expectEqualStrings("virtserialport,chardev=rpc_dev", enabled[6]);
+    try testing.expectEqualStrings(enabled[6], disabled[6]);
 }
 
 test "QEMU profile requires syslog and QMP and rejects duplicate placeholders" {
@@ -93,6 +122,9 @@ test "QEMU profile requires syslog and QMP and rejects duplicate placeholders" {
         .{ .source = base ++ "arg=$SYSLOG\narg=$SYSLOG\n", .err = error.DuplicateSyslog, .line = 6 },
         .{ .source = base ++ "arg=$QMP $QMP\n", .err = error.DuplicateQmp, .line = 5 },
         .{ .source = base ++ "arg=$RPC $RPC\n", .err = error.DuplicateRpc, .line = 5 },
+        .{ .source = base ++ "arg=$RPC $RPC,id=rpc_dev\n", .err = error.DuplicateRpc, .line = 5 },
+        .{ .source = base ++ "arg=$RPC,id=\n", .err = error.InvalidRpcChardevId, .line = 5 },
+        .{ .source = base ++ "arg=$RPC,id=rpc_dev,server=on\n", .err = error.InvalidRpcChardevId, .line = 5 },
         .{ .source = base ++ "arg=\"disk path\n", .err = error.UnclosedQuote, .line = 5 },
         .{ .source = base ++ "arg= # no arguments\n", .err = error.ExpectedArgument, .line = 5 },
     };

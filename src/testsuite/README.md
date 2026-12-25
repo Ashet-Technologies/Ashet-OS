@@ -13,8 +13,9 @@ On Linux, `just test` and CI put the pinned QEMU from `zig-pkg` on `PATH`
 for the smoke tests.
 
 QEMU profiles can put `arg=-serial $RPC` after `arg=-serial $SYSLOG` to
-connect COM2 to Lua RPC. The runner opens the RPC socket for scripts with Lua
-commands. Other scripts attach COM2 to QEMU's `null` backend.
+connect COM2 to Lua RPC. Profiles can also define `arg=-chardev $RPC,id=rpc_dev`
+and attach a guest device with `chardev=rpc_dev`. The runner opens the RPC
+socket for scripts with Lua commands and uses QEMU's `null` backend otherwise.
 
 ## Script commands
 

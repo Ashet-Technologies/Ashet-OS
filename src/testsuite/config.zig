@@ -44,7 +44,7 @@ pub const Config = struct {
     symbols: std.StringHashMapUnmanaged([]const u8),
     has_rpc: bool = false,
 
-    /// Builds the QEMU command line with the sockets selected for this run.
+    /// Builds the QEMU command line in the caller's arena using the selected socket paths.
     pub fn argv(
         self: Config,
         allocator: std.mem.Allocator,
@@ -58,9 +58,16 @@ pub const Config = struct {
         for (self.args, result[1..]) |arg, *slot| {
             slot.* = switch (arg) {
                 .literal => |word| word,
-                .syslog => syslog,
-                .qmp => qmp,
-                .rpc => rpc orelse "null",
+                .syslog => try std.fmt.allocPrint(allocator, "unix:{s},server=off", .{syslog}),
+                .qmp => try std.fmt.allocPrint(allocator, "unix:{s},server=off", .{qmp}),
+                .rpc => if (rpc) |path|
+                    try std.fmt.allocPrint(allocator, "unix:{s},server=off", .{path})
+                else
+                    "null",
+                .rpc_chardev => |id| if (rpc) |path|
+                    try std.fmt.allocPrint(allocator, "socket,id={s},path={s},server=off", .{ id, path })
+                else
+                    try std.fmt.allocPrint(allocator, "null,id={s}", .{id}),
             };
         }
 
@@ -117,6 +124,7 @@ pub const Argument = union(enum) {
     syslog,
     qmp,
     rpc,
+    rpc_chardev: []const u8,
 };
 
 const Section = enum { system, qemu, hosted, symbols };
@@ -297,13 +305,20 @@ const ParseState = struct {
             self.has_qmp = true;
             return .qmp;
         }
-        if (std.mem.eql(u8, word, "$RPC")) {
+        const chardev_prefix = "$RPC,id=";
+        const chardev_id = if (std.mem.startsWith(u8, word, chardev_prefix)) word[chardev_prefix.len..] else null;
+        if (std.mem.eql(u8, word, "$RPC") or chardev_id != null) {
             if (section != .qemu)
                 return error.UnexpectedRpc;
             if (self.has_rpc)
                 return error.DuplicateRpc;
 
             self.has_rpc = true;
+            if (chardev_id) |id| {
+                if (id.len == 0 or std.mem.indexOfScalar(u8, id, ',') != null)
+                    return error.InvalidRpcChardevId;
+                return .{ .rpc_chardev = id };
+            }
             return .rpc;
         }
 

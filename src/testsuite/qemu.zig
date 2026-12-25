@@ -78,18 +78,19 @@ pub const Qemu = struct {
         // Bind before launch so QEMU can connect as soon as its devices start.
         var syslog = try listen(io, allocator, socket_dir, "syslog");
         errdefer syslog.server.deinit(io);
-        defer allocator.free(syslog.descriptor);
+        defer allocator.free(syslog.path);
 
         var qmp = try listen(io, allocator, socket_dir, "qmp");
         errdefer qmp.server.deinit(io);
-        defer allocator.free(qmp.descriptor);
+        defer allocator.free(qmp.path);
 
         var serial = if (enable_rpc and profile.has_rpc) try listen(io, allocator, socket_dir, "rpc") else null;
         errdefer if (serial) |*listener| listener.server.deinit(io);
-        defer if (serial) |listener| allocator.free(listener.descriptor);
+        defer if (serial) |listener| allocator.free(listener.path);
 
-        const args = try profile.argv(allocator, syslog.descriptor, qmp.descriptor, if (serial) |listener| listener.descriptor else null);
-        defer allocator.free(args);
+        var args_arena = std.heap.ArenaAllocator.init(allocator);
+        defer args_arena.deinit();
+        const args = try profile.argv(args_arena.allocator(), syslog.path, qmp.path, if (serial) |listener| listener.path else null);
 
         const child = std.process.spawn(io, .{
             .argv = args,
@@ -445,21 +446,18 @@ pub const Qemu = struct {
 
 const Listener = struct {
     server: net.Server,
-    descriptor: []const u8,
+    path: []const u8,
 };
 
 fn listen(io: Io, allocator: std.mem.Allocator, dir: []const u8, name: []const u8) !Listener {
     const path = try std.fs.path.join(allocator, &.{ dir, name });
-    defer allocator.free(path);
+    errdefer allocator.free(path);
 
     const address = try net.UnixAddress.init(path);
-    const descriptor = try std.fmt.allocPrint(allocator, "unix:{s},server=off", .{path});
-    errdefer allocator.free(descriptor);
-
     const server = address.listen(io, .{}) catch |err| {
         return diagnostics.path_error("bind QEMU socket", path, err);
     };
-    return .{ .server = server, .descriptor = descriptor };
+    return .{ .server = server, .path = path };
 }
 
 fn create_socket_directory(io: Io, allocator: std.mem.Allocator) ![]const u8 {

@@ -20,6 +20,7 @@ pub const serial = struct {
     pub const RP2xxx = @import("serial/RP2xxx.zig");
     pub const Host_TCP_Serial = @import("serial/Host_TCP_Serial.zig");
     pub const Dummy_Serial = @import("serial/Dummy_Serial.zig");
+    pub const Virtio_Console_Device = @import("serial/Virtio_Console_Device.zig");
 };
 
 pub const timer = struct {
@@ -422,7 +423,7 @@ pub const SerialPort = struct {
 
     writeFn: *const fn (*Driver, msg: []const u8, mode: WriteMode) usize,
 
-    pub fn poll(idev: *SerialPort, msg: []const u8, mode: WriteMode) void {
+    pub fn write(idev: *SerialPort, msg: []const u8, mode: WriteMode) void {
         idev.writeFn(resolveDriver(.serial, idev), msg, mode);
     }
 };
@@ -472,6 +473,9 @@ pub fn scanVirtioDevices(allocator: std.mem.Allocator, comptime cfg: VirtIoConfi
             },
             .block => installVirtioDriver(block.Virtio_Block_Device, allocator, index, regs) catch |err| {
                 logger.err("failed to initialize block @ 0x{X:0>8}: {s}", .{ @intFromPtr(regs), @errorName(err) });
+            },
+            .console => installVirtioDriver(serial.Virtio_Console_Device, allocator, index, regs) catch |err| {
+                logger.err("failed to initialize console @ 0x{X:0>8}: {s}", .{ @intFromPtr(regs), @errorName(err) });
             },
             else => logger.warn("Found unsupported virtio device: {s}", .{@tagName(regs.device_id)}),
         }

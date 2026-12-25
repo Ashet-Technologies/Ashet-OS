@@ -61,6 +61,12 @@ test: build-test-image
     ./zig-out/bin/testsuite --config tests/configs/x86-pc-generic-bios.ini tests/scripts/rpc.smoke
     ./zig-out/bin/testsuite --config tests/configs/x86-pc-generic-uefi.ini tests/scripts/rpc.smoke
 
+[env("PATH", test_qemu_bin + PATH_VAR_SEP + env("PATH"))]
+test-rv32:
+    {{zig}} build {{default_params}} --summary none -Doptimize-kernel={{optimize_kernel}} -Doptimize-apps={{optimize_apps}} -Dtest-image rv32-qemu-virt
+    {{zig}} build {{default_params}} --build-file src/testsuite/build.zig --prefix zig-out install test
+    ./zig-out/bin/testsuite --config tests/configs/rv32-qemu-virt.ini      tests/scripts/bios.smoke
+
 [working-directory: 'src/kernel']
 build-kernel:
     {{zig}} build {{default_params}} -Dmachine=x86-hosted-linux -Dno-emit-bin
