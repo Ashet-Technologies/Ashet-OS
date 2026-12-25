@@ -42,7 +42,7 @@ run machine:
 [env("PATH", test_qemu_bin + PATH_VAR_SEP + env("PATH"))]
 test: build-test-image
     {{zig}} build {{default_params}} --build-file src/tools/remote-rpc/build.zig test
-    {{zig}} build {{default_params}} --build-file src/testsuite/build.zig --prefix zig-out test
+    {{zig}} build {{default_params}} --build-file src/testsuite/build.zig --prefix zig-out install test
     
     ./zig-out/bin/testsuite --config tests/configs/x86-hosted-linux.ini   tests/scripts/video.smoke
     ./zig-out/bin/testsuite --config tests/configs/x86-hosted-windows.ini tests/scripts/video.smoke

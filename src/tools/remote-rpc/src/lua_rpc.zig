@@ -514,14 +514,73 @@ fn ARC_Binding(comptime ARC: type) type {
 
 fn read_request(comptime Codec: type, invocation: *const Invocation, state: State) Codec.Request {
     var request: Codec.Request = undefined;
-    const types = Codec.argument_types;
-    check_arg_count(state, Codec.lua_path, types.len);
-    inline for (comptime std.meta.fieldNames(Codec.Request), types, Codec.lua_nullable, Codec.lua_buffers, 1..) |name, T, nullable, expected, index| {
+    const names = comptime std.meta.fieldNames(Codec.Request);
+    const named = lua.lua_gettop(state) == 1 and lua.lua_istable(state, 1) and uses_named_arguments(Codec.Request, state);
+    if (named) {
+        check_named_arguments(state, Codec.lua_path, names);
+    } else {
+        check_arg_count(state, Codec.lua_path, names.len);
+    }
+
+    inline for (names, Codec.argument_types, Codec.lua_nullable, Codec.lua_buffers, 1..) |name, T, nullable, expected, index| {
         const Field = @FieldType(Codec.Request, name);
-        @field(request, name) = read_argument(Field, T, expected, nullable, invocation, state, index) catch |err|
+        const argument_index: c_int = if (named) argument: {
+            value.push_string(state, name);
+            _ = lua.lua_rawget(state, 1);
+            if (!nullable and lua.lua_isnil(state, -1)) {
+                raise(state, "{s}: missing named argument '{s}'", .{ Codec.lua_path, name });
+            }
+            break :argument lua.lua_gettop(state);
+        } else @intCast(index);
+        @field(request, name) = read_argument(Field, T, expected, nullable, invocation, state, argument_index) catch |err| {
+            if (named) {
+                raise(state, "{s}: argument '{s}': {s}", .{ Codec.lua_path, name, @errorName(err) });
+            }
             raise_argument(state, Codec.lua_path, index, err);
+        };
+        if (named) {
+            lua.lua_pop(state, 1);
+        }
     }
     return request;
+}
+
+fn uses_named_arguments(comptime Request: type, state: State) bool {
+    const names = comptime std.meta.fieldNames(Request);
+    if (names.len != 1)
+        return true;
+
+    switch (@typeInfo(@FieldType(Request, names[0]))) {
+        .@"struct", .@"union", .array => {},
+        else => return true,
+    }
+
+    // A lone table can already be a positional slice or aggregate. Require
+    // exactly the argument's name as the wrapper key in this case.
+    defer lua.lua_settop(state, 1);
+    lua.lua_pushnil(state);
+    if (lua.lua_next(state, 1) == 0)
+        return false;
+    const key = value.read_string(state, -2) catch return false;
+    if (!std.mem.eql(u8, key, names[0]))
+        return false;
+    lua.lua_pop(state, 1);
+    return lua.lua_next(state, 1) == 0;
+}
+
+fn check_named_arguments(state: State, operation: []const u8, names: []const []const u8) void {
+    lua.lua_pushnil(state);
+    while (lua.lua_next(state, 1) != 0) {
+        const key = value.read_string(state, -2) catch
+            raise(state, "{s}: named argument keys must be strings", .{operation});
+        for (names) |name| {
+            if (std.mem.eql(u8, key, name))
+                break;
+        } else {
+            raise(state, "{s}: unknown named argument '{s}'", .{ operation, key });
+        }
+        lua.lua_pop(state, 1);
+    }
 }
 
 fn read_argument(comptime Field: type, comptime T: type, comptime expected: anytype, comptime nullable: bool, invocation: *const Invocation, state: State, index: c_int) !Field {

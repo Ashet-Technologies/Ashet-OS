@@ -16,6 +16,33 @@ local function fails_with(expected, action)
     assert(not ok and message:find(expected, 1, true), tostring(message))
 end
 
+function check_arguments()
+    local fs = ashet.fs
+    assert(fs.find_filesystem { name = "SYS" } == fs.find_filesystem("SYS"))
+    assert(fs.find_filesystem({}) == fs.find_filesystem(""))
+
+    local video = ashet.video
+    local outputs = video.enumerate(nil)
+    assert(video.enumerate({}) == outputs)
+    assert(video.enumerate { ids = {} } == outputs)
+    assert(video.enumerate { ptr = 0, len = 0 } == outputs)
+    fails_with("ExpectedInteger", function() video.enumerate { ids = { true } } end)
+    ashet.random.get_soft_random({})
+
+    local size = { width = 8, height = 8 }
+    local create_framebuffer = ashet.draw.create_memory_framebuffer
+    ashet.resources.release(create_framebuffer(size))
+    ashet.resources.release(create_framebuffer(ashet.Size(size)))
+    ashet.resources.release(create_framebuffer { size = size })
+
+    local system = ashet.FileSystemId.system
+    local directory = fs.OpenDrive.schedule { path = "apps", fs_id = system }.await()
+    ashet.resources.release(directory)
+    fails_with("missing named argument 'path'", function() fs.OpenDrive { fs_id = system } end)
+    fails_with("unknown named argument 'extra'", function() fs.OpenDrive { fs_id = system, path = "apps", extra = true } end)
+    fails_with("argument 'path': ExpectedTable", function() fs.OpenDrive { fs_id = system, path = 3 } end)
+end
+
 function check_buffers()
     local point = rpc.Buffer(ashet.Point)
     assert(point.x == 0 and point.y == 0)

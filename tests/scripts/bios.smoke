@@ -1,4 +1,6 @@
 # The runner waits for the desktop before executing this script.
+wait "userland: init: info: remote-rpc listening on COM2"
+lua-load ./launch-desktop.lua
 wait "classic desktop ready!"
 
 assert console "classic desktop ready!"
