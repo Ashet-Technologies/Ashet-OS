@@ -224,7 +224,6 @@ pub const DriverClass = enum {
     network,
     filesystem,
     i2c_device,
-    serial_device,
 };
 
 pub const DriverInterface = union(DriverClass) {
@@ -233,11 +232,10 @@ pub const DriverInterface = union(DriverClass) {
     video: VideoDevice,
     sound: SoundDevice,
     input: InputDevice,
-    serial: SerialPort,
+    serial: Serial_Device,
     network: NetworkInterface,
     filesystem: FileSystemDriver,
     i2c_device: I2C_Device,
-    serial_device: Serial_Device,
 };
 
 pub fn resolveDriver(comptime class: DriverClass, ptr: *ResolvedDriverInterface(class)) *Driver {
@@ -416,16 +414,6 @@ pub const FileSystemDriver = struct {
             nextFn: *const fn (*Enumerator) EnumerateError!?ashet.abi.FileInfo,
         };
     };
-};
-
-pub const SerialPort = struct {
-    pub const WriteMode = enum { blocking, only_fifo };
-
-    writeFn: *const fn (*Driver, msg: []const u8, mode: WriteMode) usize,
-
-    pub fn write(idev: *SerialPort, msg: []const u8, mode: WriteMode) void {
-        idev.writeFn(resolveDriver(.serial, idev), msg, mode);
-    }
 };
 
 pub const NetworkInterface = ashet.network.NetworkInterface;

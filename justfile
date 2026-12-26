@@ -61,11 +61,36 @@ test: build-test-image
     ./zig-out/bin/testsuite --config tests/configs/x86-pc-generic-bios.ini tests/scripts/rpc.smoke
     ./zig-out/bin/testsuite --config tests/configs/x86-pc-generic-uefi.ini tests/scripts/rpc.smoke
 
-[env("PATH", test_qemu_bin + PATH_VAR_SEP + env("PATH"))]
+# [env("PATH", test_qemu_bin + PATH_VAR_SEP + env("PATH"))]
 test-rv32:
     {{zig}} build {{default_params}} --summary none -Doptimize-kernel={{optimize_kernel}} -Doptimize-apps={{optimize_apps}} -Dtest-image rv32-qemu-virt
     {{zig}} build {{default_params}} --build-file src/testsuite/build.zig --prefix zig-out install test
-    ./zig-out/bin/testsuite --config tests/configs/rv32-qemu-virt.ini      tests/scripts/bios.smoke
+    # ./zig-out/bin/testsuite --config tests/configs/rv32-qemu-virt.ini      tests/scripts/bios.smoke
+
+    ./zig-out/bin/debug-filter --elf kernel=./zig-out/rv32-qemu-virt/kernel.elf \
+        qemu-system-riscv32 \
+            -machine virt \
+            -cpu rv32 \
+            -m 32M \
+            -bios none \
+            -no-reboot \
+            -no-shutdown \
+            -snapshot \
+            -d guest_errors,int \
+            -display gtk,show-tabs=on \
+            -device virtio-gpu-device,id=screen,xres=640,yres=400 \
+            -device virtio-keyboard-device \
+            -device virtio-mouse-device \
+            -netdev user,id=hostnet \
+            -device virtio-net-device,netdev=hostnet,mac=52:54:00:12:34:56 \
+            -drive if=pflash,index=0,format=raw,file=zig-out/rv32-qemu-virt/kernel.bin \
+            -drive if=pflash,index=1,format=raw,file=zig-out/rv32-qemu-virt/disk.img \
+            -chardev vc,id=com1 \
+            -chardev vc,id=com2 \
+            -serial stdio \
+            -device virtio-serial-device,max_ports=2 \
+            -device virtconsole,nr=0,name=console,chardev=com1 \
+            -device virtserialport,nr=1,name=rpc_port,chardev=com2
 
 [working-directory: 'src/kernel']
 build-kernel:

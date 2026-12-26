@@ -84,5 +84,14 @@ pub const Control_Message = extern struct {
         /// Sent by the device to give a tag to the port. This control command is immediately
         /// followed by the UTF-8 name of the port for identification within the guest (without a NUL terminator).
         port_name = 7,
+
+        _,
     };
 };
+
+comptime {
+    std.debug.assert(@sizeOf(Control_Message) == 8);
+    std.debug.assert(@offsetOf(Control_Message, "id") == 0);
+    std.debug.assert(@offsetOf(Control_Message, "event") == 4);
+    std.debug.assert(@offsetOf(Control_Message, "value") == 6);
+}

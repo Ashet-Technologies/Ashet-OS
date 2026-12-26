@@ -27,7 +27,7 @@ pub fn VirtQ(comptime queue_size: comptime_int) type {
         avail_i: u16 = 0,
         used_i: u16 = 0,
 
-        pub fn init(vq: *Queue, queue_index: u16, regs: *volatile virtio.ControlRegs) error{ AlreadyInUse, TooSmall }!void {
+        pub fn init(vq: *Queue, queue_index: u16, regs: *volatile virtio.ControlRegs) error{ AlreadyInUse, QueueExceedsCapacity }!void {
             vq.* = Queue{
                 .queue_index = queue_index,
                 .regs = regs,
@@ -45,8 +45,8 @@ pub fn VirtQ(comptime queue_size: comptime_int) type {
                 return error.AlreadyInUse;
             }
 
-            if (regs.queue_num_max < queue_size) {
-                return error.TooSmall;
+            if (queue_size >= regs.queue_num_max) {
+                return error.QueueExceedsCapacity;
             }
 
             regs.queue_num = queue_size;
@@ -68,13 +68,19 @@ pub fn VirtQ(comptime queue_size: comptime_int) type {
                 const vq_used = @as(u64, @intFromPtr(&vq.used));
                 regs.queue_used_lo = @as(u32, @truncate((vq_used >> 0)));
                 regs.queue_used_hi = @as(u32, @truncate((vq_used >> 32)));
+
+                regs.queue_ready = 1;
             }
         }
 
         pub const DescriptorAccess = enum { read, write };
 
         pub fn pushDescriptor(vq: *Queue, comptime T: type, ptr: *T, access: DescriptorAccess, first: bool, last: bool) void {
-            return vq.pushDescriptorRaw(@as(*anyopaque, @ptrCast(ptr)), @sizeOf(T), access, first, last);
+            return vq.pushDescriptorRaw(ptr, @sizeOf(T), access, first, last);
+        }
+
+        pub fn pushDescriptorSlice(vq: *Queue, comptime T: type, slice: []T, access: DescriptorAccess, first: bool, last: bool) void {
+            return vq.pushDescriptorRaw(slice.ptr, slice.len * @sizeOf(T), access, first, last);
         }
 
         fn flagIf(value: bool, flag: u16) u16 {
@@ -124,6 +130,15 @@ pub fn VirtQ(comptime queue_size: comptime_int) type {
             }
             vq.used_i += 1;
             return next;
+        }
+
+        pub fn singlePollUsed2(vq: *Queue) ?UsedItem {
+            const next = vq.used_i;
+            if (volatileRead(&vq.used.idx) == vq.used_i) {
+                return null;
+            }
+            vq.used_i += 1;
+            return vq.used.ring[next % queue_size];
         }
 
         pub fn waitSettled(vq: *Queue) void {

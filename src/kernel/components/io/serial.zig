@@ -5,6 +5,15 @@ const abi = ashet.abi.io.serial;
 const Driver = ashet.drivers.Driver;
 const AsyncCall = ashet.overlapped.AsyncCall;
 
+var next_device_id: u32 = 0;
+
+/// Returns a new device id for the serial port enumeration.
+pub fn allocate_device_id() abi.SerialPortID {
+    const id: abi.SerialPortID = @fromBackingInt(next_device_id);
+    next_device_id += 1;
+    return id;
+}
+
 /// A registered serial device accepts independent queues for receiving and
 /// transmitting. The hardware callbacks move bytes that are ready on this tick.
 pub const Device = struct {
@@ -21,7 +30,7 @@ pub const Device = struct {
     pub const Read_Result = struct { usize, abi.SerialPortError };
 
     fn tick(device: *Device) void {
-        const driver = ashet.drivers.resolveDriver(.serial_device, device);
+        const driver = ashet.drivers.resolveDriver(.serial, device);
 
         device.poll_read(driver);
         device.poll_write(driver);
@@ -105,7 +114,7 @@ pub const SerialPort = struct {
 
     /// Exclusively opens the registered serial device with the given ID.
     pub fn open(id: abi.SerialPortID) error{ NotFound, ResourceBusy, SystemResources }!*SerialPort {
-        var devices = ashet.drivers.enumerate(.serial_device);
+        var devices = ashet.drivers.enumerate(.serial);
         const device = while (devices.next()) |candidate| {
             if (candidate.id == id) {
                 break candidate;
@@ -147,7 +156,7 @@ pub fn begin_write(call: *AsyncCall, inputs: abi.Write.Inputs) void {
 
 /// Advances queued reads and writes for each registered serial device.
 pub fn tick() void {
-    var devices = ashet.drivers.enumerate(.serial_device);
+    var devices = ashet.drivers.enumerate(.serial);
     while (devices.next()) |device| {
         device.tick();
     }

@@ -13,7 +13,6 @@ pub const memory = @import("components/memory.zig");
 pub const multi_tasking = @import("components/multi_tasking.zig");
 pub const network = @import("components/network.zig");
 pub const scheduler = @import("components/scheduler.zig");
-pub const serial = @import("components/serial.zig");
 pub const storage = @import("components/storage.zig");
 pub const syscalls = @import("components/syscalls.zig");
 pub const time = @import("components/time.zig");
