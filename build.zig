@@ -577,7 +577,9 @@ const machine_info_map = std.EnumArray(RunTarget, MachineStartupConfig).init(.{
 });
 
 const generic_qemu_flags = [_][]const u8{
-    "-no-reboot", "-no-shutdown",
+    "-no-reboot",
+    "-no-shutdown",
+    "-global", "virtio-mmio.force-legacy=false", // disable forced legacy virtio for all devices and platforms
     "-chardev", "stdio,id=os-monitor,logfile=zig-out/serial.log,signal=on", // "signal=on" is required to allow ctrl-c
     "-serial",  "chardev:os-monitor",
     "-s",

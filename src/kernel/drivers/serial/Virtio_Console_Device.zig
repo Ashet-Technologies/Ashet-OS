@@ -103,7 +103,7 @@ pub fn init(allocator: std.mem.Allocator, device_index: usize, regs: *volatile v
 
     if (is_multiport) {
         for (&device.ctrlmsg_rx) |*buf| {
-            device.ctrl_rx.pushDescriptor(Control_Message, buf, .write, true, true);
+            device.ctrl_rx.submit_descriptor(.device_write, Control_Message, buf);
         }
     }
 
@@ -128,25 +128,26 @@ pub fn init(allocator: std.mem.Allocator, device_index: usize, regs: *volatile v
             .transmitq = undefined,
         };
 
-        try port.receiveq.init(data_transmitq(index), regs);
-        try port.transmitq.init(data_receiveq(index), regs);
+        try port.receiveq.init(data_receiveq(index), regs);
+        try port.transmitq.init(data_transmitq(index), regs);
+    }
 
+    regs.status |= virtio.DeviceStatus.driver_ok;
+
+    for (device.ports, 0..) |*port, index| {
+        _ = index;
+
+        // Make the receive buffers available to the device:
         for (&port.receive_buffers) |*rx_buffer| {
-            port.receiveq.pushDescriptorRaw(rx_buffer, rx_buffer.len, .write, true, true);
+            port.receiveq.submit_descriptor_slice(.device_write, u8, rx_buffer);
         }
 
-        // Make the buffers available to the device:
-        port.receiveq.exec();
-
-        port.transmitq.pushDescriptorRaw(@constCast("Hello, Port!\r\n"), 14, .read, true, true);
-        port.transmitq.exec();
+        port.transmitq.submit_descriptor_slice(.device_read, u8, "Hello, Port!\r\n");
 
         // TODO: After creating and initializing each port, a
         // VIRTIO_CONSOLE_PORT_READY control message is sent to the device for that port so the device
         // can let the driver know of any additional configuration options set for that port.
     }
-
-    regs.status |= virtio.DeviceStatus.driver_ok;
 
     for (device.ports) |*port| {
         ashet.drivers.install(&port.driver);
@@ -160,18 +161,18 @@ fn read_ready_data(driver: *Driver, buffer: []u8) ashet.io.serial.Device.Read_Re
 
     _ = buffer;
 
-    if (device.receiveq.singlePollUsed2()) |used| {
+    if (device.receiveq.try_fetch_used(.auto_release)) |used| {
+        const index = used.id.index();
         if (used.len > 0) {
             logger.info("received data from serial {}: id={}, len={}", .{
                 device.id,
                 used.id,
                 used.len,
             });
-            logger.info("  data:       '{x}'", .{device.receive_buffers[used.id][0..used.len]});
-            logger.info("  descriptor: {}", .{device.receiveq.descriptors[used.id]});
+            logger.info("  data:       '{x}'", .{device.receive_buffers[index][0..used.len]});
+            logger.info("  descriptor: {}", .{device.receiveq.descriptors[index]});
         }
-        device.receiveq.pushDescriptorSlice(u8, &device.receive_buffers[used.id], .write, true, true);
-        device.receiveq.exec();
+        device.receiveq.submit_descriptor_slice(.device_write, u8, &device.receive_buffers[index]);
     }
 
     return .{ 0, .none };

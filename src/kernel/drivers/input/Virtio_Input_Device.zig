@@ -138,10 +138,6 @@ fn initDevice(allocator: std.mem.Allocator, regs: *volatile virtio.ControlRegs, 
 
     try device.vq.init(eventq, regs);
 
-    for (&device.events) |*event| {
-        device.vq.pushDescriptor(virtio.input.Event, event, .write, true, true);
-    }
-
     switch (device_type) {
         .keyboard => {
             device.driver.name = "Virtio Keyboard Device";
@@ -179,19 +175,23 @@ fn initDevice(allocator: std.mem.Allocator, regs: *volatile virtio.ControlRegs, 
 
     regs.status |= virtio.DeviceStatus.driver_ok;
 
-    device.vq.exec();
+    for (&device.events) |*event| {
+        device.vq.submit_descriptor(.device_write, virtio.input.Event, event);
+    }
 
     return device;
 }
 
 fn getDeviceEvent(dev: *Virtio_Input_Device) ?virtio.input.Event {
-    const ret = dev.vq.singlePollUsed() orelse return null;
+    const ret = dev.vq.try_fetch_used(.auto_release) orelse return null;
 
-    const evt = dev.events[ret % queue_size];
-    dev.vq.avail_i += 1;
-    dev.vq.exec();
+    const event_ptr = &dev.events[ret.id.index()];
 
-    return evt;
+    const event = event_ptr.*;
+
+    dev.vq.submit_descriptor(.device_write, virtio.input.Event, event_ptr);
+
+    return event;
 }
 
 fn poll(driver: *Driver) void {

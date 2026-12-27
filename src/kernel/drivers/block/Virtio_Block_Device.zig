@@ -9,7 +9,7 @@ const Driver = ashet.drivers.Driver;
 const ReadError = ashet.storage.BlockDevice.ReadError;
 const WriteError = ashet.storage.BlockDevice.WriteError;
 
-const queue_size = 9;
+const queue_size = 8;
 const requestq = 0;
 
 driver: Driver,
@@ -124,12 +124,15 @@ fn read_block(dri: *Driver, block: u64, buffer: []u8) ReadError!void {
 
     @memset(buffer, 0xAA);
 
-    device.vq.pushDescriptor(virtio.block.RequestHeader, &header, .read, true, false);
-    device.vq.pushDescriptorRaw(buffer.ptr, buffer.len, .write, false, false);
-    device.vq.pushDescriptor(virtio.block.RequestResponse, &footer, .write, false, true);
-    device.vq.exec();
+    {
+        var cmd = device.vq.build_descriptor();
+        cmd.append(.device_read, virtio.block.RequestHeader, &header);
+        cmd.append_slice(.device_write, u8, buffer);
+        cmd.append(.device_write, virtio.block.RequestResponse, &footer);
+        cmd.submit();
+    }
 
-    device.vq.waitSettled();
+    device.vq.wait_settled();
 
     // Add memory "fence" to notify compiler that buffer has changed
     asm volatile ("" ::: .{ .memory = true });
@@ -163,14 +166,4 @@ fn write_block(dri: *Driver, block: u64, buffer: []const u8) WriteError!void {
     _ = buffer;
 
     @panic("unsupported: block writes!");
-}
-
-fn getDeviceEvent(dev: *Virtio_Block_Device) ?virtio.input.Event {
-    const ret = dev.vq.singlePollUsed() orelse return null;
-
-    const evt = dev.events[ret % queue_size];
-    dev.vq.avail_i += 1;
-    dev.vq.exec();
-
-    return evt;
 }

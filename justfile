@@ -78,6 +78,7 @@ test-rv32:
             -snapshot \
             -d guest_errors,int \
             -display gtk,show-tabs=on \
+            -global virtio-mmio.force-legacy=false \
             -device virtio-gpu-device,id=screen,xres=640,yres=400 \
             -device virtio-keyboard-device \
             -device virtio-mouse-device \

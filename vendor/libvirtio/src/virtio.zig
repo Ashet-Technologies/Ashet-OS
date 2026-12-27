@@ -42,14 +42,11 @@ pub const ControlRegs = extern struct {
     reserved4: [8]u8,
     status: u32, // DeviceStatus
     reserved5: [12]u8,
-    queue_desc_lo: u32,
-    queue_desc_hi: u32,
+    queue_desc: SplitUint64,
     reserved6: [8]u8,
-    queue_avail_lo: u32,
-    queue_avail_hi: u32,
+    queue_avail: SplitUint64,
     reserved7: [8]u8,
-    queue_used_lo: u32,
-    queue_used_hi: u32,
+    queue_used: SplitUint64,
     reserved8: [8]u8,
 
     reserved9: [0x40]u8,
@@ -59,6 +56,16 @@ pub const ControlRegs = extern struct {
 
     device: DeviceInfo,
 
+    pub const SplitUint64 = extern struct {
+        lo: u32,
+        hi: u32,
+
+        pub fn set(int: *volatile SplitUint64, val: u64) void {
+            int.lo = @truncate(val >> 0);
+            int.hi = @truncate(val >> 32);
+        }
+    };
+
     pub const DeviceInfo = extern union {
         gpu: gpu.Config,
         input: input.Config,
@@ -67,21 +74,13 @@ pub const ControlRegs = extern struct {
         console: console.Config,
     };
 
-    pub fn isLegacy(regs: *volatile ControlRegs) bool {
+    pub fn negotiateFeatures(regs: *volatile ControlRegs, requested_features: FeatureSet) error{ InvalidMagicNumber, LegacyInterfaceUnsupported, InvalidDeviceFeatureSet, DeviceDoesNotAcceptFeatures }!FeatureSet {
+        if (regs.magic != expected_magic)
+            return error.InvalidMagicNumber;
+
         if (regs.version < 2)
-            return true;
+            return error.LegacyInterfaceUnsupported;
 
-        var features: FeatureSet = .empty;
-
-        regs.device_features_sel = 0;
-        features.set_low_bits(regs.device_features);
-        regs.device_features_sel = 1;
-        features.set_high_bits(regs.device_features);
-
-        return !features.contains(.version_1);
-    }
-
-    pub fn negotiateFeatures(regs: *volatile ControlRegs, requested_features: FeatureSet) !FeatureSet {
         // this sequence must be done exactly like this:
         regs.status = DeviceStatus.reset;
         regs.status |= DeviceStatus.acknowledge;
@@ -94,26 +93,21 @@ pub const ControlRegs = extern struct {
         regs.device_features_sel = 1;
         offered_features.set_high_bits(regs.device_features);
 
-        const selected_features = offered_features.intersect_with(requested_features);
+        if (!offered_features.contains(.version_1))
+            return error.InvalidDeviceFeatureSet;
 
-        const legacy = regs.isLegacy();
+        const selected_features = offered_features.intersect_with(requested_features);
 
         regs.driver_features_sel = 0;
         regs.driver_features = selected_features.get_low_bits();
 
-        if (!legacy) {
-            regs.driver_features_sel = 1;
-            regs.driver_features = selected_features.get_high_bits();
-        }
+        regs.driver_features_sel = 1;
+        regs.driver_features = selected_features.get_high_bits();
 
-        if (legacy) {
-            regs.legacy_guest_page_size = page_size;
-        } else {
-            regs.status |= DeviceStatus.features_ok;
+        regs.status |= DeviceStatus.features_ok;
 
-            if ((regs.status & DeviceStatus.features_ok) == 0) {
-                return error.DeviceDoesNotAcceptFeatures;
-            }
+        if ((regs.status & DeviceStatus.features_ok) == 0) {
+            return error.DeviceDoesNotAcceptFeatures;
         }
 
         return selected_features;

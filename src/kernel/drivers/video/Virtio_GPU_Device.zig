@@ -215,10 +215,11 @@ const GPU = struct {
     }
 
     fn execCommand(gpu: *GPU) !void {
-        gpu.vq.pushDescriptor(virtio.gpu.GPUCommand, &gpu.gpu_command, .read, true, false);
-        gpu.vq.pushDescriptor(virtio.gpu.Response, &gpu.gpu_response, .write, false, true);
-        gpu.vq.exec();
-        _ = gpu.vq.waitUsed();
+        var cmd = gpu.vq.build_descriptor();
+        cmd.append(.device_read, virtio.gpu.GPUCommand, &gpu.gpu_command);
+        cmd.append(.device_write, virtio.gpu.Response, &gpu.gpu_response);
+        cmd.submit();
+        _ = gpu.vq.wait_used(.auto_release);
 
         const ok = gpu.gpu_response.hdr.type >= virtio.gpu.resp.ok_nodata and
             gpu.gpu_response.hdr.type < virtio.gpu.resp.err_unspec;
@@ -235,8 +236,10 @@ const GPU = struct {
     }
 
     fn getDisplayInfo(gpu: *GPU) !?*virtio.gpu.DisplayInfo {
-        gpu.vq.waitSettled();
-        gpu.gpu_command.hdr.type = virtio.gpu.cmd.get_display_info;
+        gpu.vq.wait_settled();
+        gpu.gpu_command.hdr = .{
+            .type = virtio.gpu.cmd.get_display_info,
+        };
         try gpu.execCommand();
         if (gpu.gpu_response.hdr.type != virtio.gpu.resp.ok_display_info) {
             return null;
@@ -245,7 +248,7 @@ const GPU = struct {
     }
 
     fn create2dResource(gpu: *GPU, id: ResourceId, format: virtio.gpu.Format, width: u32, height: u32) !void {
-        gpu.vq.waitSettled();
+        gpu.vq.wait_settled();
 
         gpu.gpu_command.res_create_2d = .{
             .resource_id = @backingInt(id),
@@ -258,7 +261,7 @@ const GPU = struct {
     }
 
     fn resourceAttachBacking(gpu: *GPU, id: ResourceId, memory: []const u8) !void {
-        gpu.vq.waitSettled();
+        gpu.vq.wait_settled();
 
         gpu.gpu_command.res_attach_backing = .{
             .resource_id = @backingInt(id),
@@ -274,7 +277,7 @@ const GPU = struct {
     }
 
     fn setScanout(gpu: *GPU, scanout: Scanout, res_id: ResourceId, width: u32, height: u32) !void {
-        gpu.vq.waitSettled();
+        gpu.vq.wait_settled();
         gpu.gpu_command.set_scanout = .{
             .r = .{
                 .x = 0,
@@ -313,7 +316,7 @@ const GPU = struct {
         const width: u32 = if (rectangle) |rect| rect.width else gpu.fb_width;
         const height: u32 = if (rectangle) |rect| rect.height else gpu.fb_height;
 
-        gpu.vq.waitSettled();
+        gpu.vq.wait_settled();
 
         gpu.gpu_command.transfer_to_host_2d = .{
             .r = .{
@@ -335,17 +338,21 @@ const GPU = struct {
             .resource_id = @backingInt(ResourceId.framebuffer),
         };
 
-        gpu.vq.pushDescriptor(virtio.gpu.GPUCommand, &gpu.gpu_command, .read, true, false);
-        gpu.vq.pushDescriptor(virtio.gpu.Response, &gpu.gpu_response, .write, false, true);
+        {
+            var cmd = gpu.vq.build_descriptor();
+            cmd.append(.device_read, virtio.gpu.GPUCommand, &gpu.gpu_command);
+            cmd.append(.device_write, virtio.gpu.Response, &gpu.gpu_response);
+            cmd.submit();
+        }
 
         if (flush) {
-            gpu.vq.pushDescriptor(virtio.gpu.GPUCommand, &gpu.gpu_command2, .read, true, false);
+            var cmd = gpu.vq.build_descriptor();
+            cmd.append(.device_read, virtio.gpu.GPUCommand, &gpu.gpu_command2);
 
             // We don't care about the result anyway, might as well just
             // overwrite the previous one
-            gpu.vq.pushDescriptor(virtio.gpu.Response, &gpu.gpu_response, .write, false, true);
+            cmd.append(.device_write, virtio.gpu.Response, &gpu.gpu_response);
+            cmd.submit();
         }
-
-        gpu.vq.exec();
     }
 };
