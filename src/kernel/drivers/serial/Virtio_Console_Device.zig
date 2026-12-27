@@ -303,9 +303,9 @@ fn write_ready_data(driver: *Driver, data: []const u8) usize {
     // TODO: Implement this with a potentially asynchronous approach
     //       if it shows necessary.
     port.transmitq.submit_descriptor_slice(.device_read, u8, data);
-    const used = port.transmitq.wait_used(.auto_release);
+    _ = port.transmitq.wait_used(.auto_release);
 
-    return used.len;
+    return data.len;
 
     // logger.info("discarding data for serial {}: {x}", .{ device.id, data });
 }
