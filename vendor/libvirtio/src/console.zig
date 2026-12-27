@@ -29,7 +29,13 @@ pub const FeatureFlag = struct {
 };
 
 /// A port on the VirtIO console device.
-pub const Port_ID = enum(u32) { _ };
+pub const Port_ID = enum(u32) {
+    _,
+
+    pub fn index(pid: Port_ID) usize {
+        return @backingInt(pid);
+    }
+};
 
 /// Header shared by the console's control queues.
 pub const Control_Message = extern struct {
@@ -41,6 +47,14 @@ pub const Control_Message = extern struct {
 
     /// Extra information for the event
     value: u16,
+
+    pub fn format(msg: Control_Message, writer: *std.Io.Writer) !void {
+        try writer.print("ControlMessage(id={}, event={}, value={})", .{
+            @backingInt(msg.id),
+            msg.event,
+            msg.value,
+        });
+    }
 
     /// Control events sent between the driver and device.
     pub const Event = enum(u16) {

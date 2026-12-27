@@ -71,7 +71,12 @@ pub fn VirtQ(comptime queue_size: comptime_int) type {
             fn adjust_pointer(comptime access: DescriptorAccess, comptime Ptr: type) type {
                 const info = @typeInfo(Ptr).pointer;
                 std.debug.assert(info.sentinel_ptr == null);
-                return @Pointer(
+
+                const sentinel = if (info.child == anyopaque)
+                    null
+                else
+                    info.sentinel();
+                return comptime @Pointer(
                     info.size,
                     .{
                         .@"addrspace" = info.attrs.@"addrspace",
@@ -84,7 +89,7 @@ pub fn VirtQ(comptime queue_size: comptime_int) type {
                         .@"volatile" = info.attrs.@"volatile",
                     },
                     info.child,
-                    null, // @as(?info.child, if (info.child == anyopaque) null else info.sentinel()),
+                    sentinel,
                 );
             }
         };

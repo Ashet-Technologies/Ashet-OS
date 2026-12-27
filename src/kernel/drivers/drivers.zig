@@ -1,4 +1,5 @@
 const std = @import("std");
+const astd = @import("ashet-std");
 const ashet = @import("../main.zig");
 const logger = std.log.scoped(.drivers);
 const builtin = @import("builtin");
@@ -516,3 +517,38 @@ pub const propio = struct {
         }
     };
 };
+
+const TickList = astd.DoublyLinkedList(void, .{
+    .tag = struct {},
+});
+
+pub const Tick = struct {
+    pub const Callback = fn (tick: *Tick) void;
+
+    callback: *const Callback,
+    node: TickList.Node = .{ .data = {} },
+
+    pub fn init(callback: *const Callback) Tick {
+        return .{ .callback = callback };
+    }
+
+    pub fn invoke(t: *Tick) void {
+        t.callback(t);
+    }
+};
+
+var registered_ticks: TickList = .empty;
+
+/// Globally ticks all registered drivers.
+pub fn tick() void {
+    var iter = registered_ticks.first;
+    while (iter) |node| : (iter = node.next) {
+        const item: *Tick = @fieldParentPtr("node", node);
+        item.invoke();
+    }
+}
+
+/// Registers a global ticker item which is regularly invoked
+pub fn register_tick(item: *Tick) void {
+    registered_ticks.append(&item.node);
+}

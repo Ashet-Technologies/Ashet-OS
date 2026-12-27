@@ -8,7 +8,7 @@ const Serial_Device = ashet.drivers.Serial_Device;
 pub fn init(id: ashet.abi.io.serial.SerialPortID) Driver {
     return .{
         .name = "Dummy Serial",
-        .class = .{ .serial_device = .{
+        .class = .{ .serial = .{
             .id = id,
             .read_ready = read_ready,
             .write_ready = write_ready,

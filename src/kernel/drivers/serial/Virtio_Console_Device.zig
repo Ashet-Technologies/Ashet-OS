@@ -31,15 +31,6 @@ const queue_size = 4;
 /// 64 byte per receive buffer
 const receive_buffer_size = 64;
 
-const Port = struct {
-    id: usize,
-    driver: Driver,
-    transmitq: virtio.queue.VirtQ(queue_size),
-    receiveq: virtio.queue.VirtQ(queue_size),
-
-    receive_buffers: [queue_size][receive_buffer_size]u8 = undefined,
-};
-
 regs: *volatile virtio.ControlRegs,
 ports: []Port,
 
@@ -48,6 +39,8 @@ ctrlmsg_rx: [queue_size]Control_Message = undefined,
 
 ctrl_tx: virtio.queue.VirtQ(queue_size),
 ctrl_rx: virtio.queue.VirtQ(queue_size),
+
+ticker: ashet.drivers.Tick = .init(tick_driver),
 
 pub fn init(allocator: std.mem.Allocator, device_index: usize, regs: *volatile virtio.ControlRegs) !*Virtio_Console_Device {
     _ = device_index;
@@ -101,12 +94,6 @@ pub fn init(allocator: std.mem.Allocator, device_index: usize, regs: *volatile v
     try device.ctrl_rx.init(control_receiveq, regs);
     try device.ctrl_tx.init(control_transmitq, regs);
 
-    if (is_multiport) {
-        for (&device.ctrlmsg_rx) |*buf| {
-            device.ctrl_rx.submit_descriptor(.device_write, Control_Message, buf);
-        }
-    }
-
     device.ports = try allocator.alloc(Port, port_count);
     errdefer allocator.free(device.ports);
 
@@ -142,11 +129,23 @@ pub fn init(allocator: std.mem.Allocator, device_index: usize, regs: *volatile v
             port.receiveq.submit_descriptor_slice(.device_write, u8, rx_buffer);
         }
 
-        port.transmitq.submit_descriptor_slice(.device_read, u8, "Hello, Port!\r\n");
+        // port.transmitq.submit_descriptor_slice(.device_read, u8, "Hello, Port!\r\n");
 
-        // TODO: After creating and initializing each port, a
-        // VIRTIO_CONSOLE_PORT_READY control message is sent to the device for that port so the device
-        // can let the driver know of any additional configuration options set for that port.
+    }
+
+    if (is_multiport) {
+        // prime the control messages
+        for (&device.ctrlmsg_rx) |*buf| {
+            device.ctrl_rx.submit_descriptor(.device_write, Control_Message, buf);
+        }
+
+        device.send_control_msg(.{
+            .event = .device_ready,
+            .id = @fromBackingInt(0),
+            .value = 1,
+        });
+
+        ashet.drivers.register_tick(&device.ticker);
     }
 
     for (device.ports) |*port| {
@@ -156,34 +155,159 @@ pub fn init(allocator: std.mem.Allocator, device_index: usize, regs: *volatile v
     return device;
 }
 
-fn read_ready_data(driver: *Driver, buffer: []u8) ashet.io.serial.Device.Read_Result {
-    const device: *Port = driver.resolve(Port, "driver");
+fn send_control_msg(device: *Virtio_Console_Device, msg: Control_Message) void {
+    device.ctrl_tx.submit_descriptor(.device_read, virtio.console.Control_Message, &msg);
+    _ = device.ctrl_tx.wait_used(.auto_release);
+}
 
-    _ = buffer;
+fn tick_driver(tick: *ashet.drivers.Tick) void {
+    const device: *Virtio_Console_Device = @alignCast(@fieldParentPtr("ticker", tick));
 
-    if (device.receiveq.try_fetch_used(.auto_release)) |used| {
-        const index = used.id.index();
-        if (used.len > 0) {
-            logger.info("received data from serial {}: id={}, len={}", .{
-                device.id,
-                used.id,
-                used.len,
-            });
-            logger.info("  data:       '{x}'", .{device.receive_buffers[index][0..used.len]});
-            logger.info("  descriptor: {}", .{device.receiveq.descriptors[index]});
+    var first = false;
+
+    while (device.ctrl_rx.try_fetch_used(.auto_release)) |mode| {
+        if (!first) {
+            logger.warn("events:", .{});
+            first = true;
         }
-        device.receiveq.submit_descriptor_slice(.device_write, u8, &device.receive_buffers[index]);
+
+        const msg = &device.ctrlmsg_rx[mode.id.index()];
+        logger.warn("received event: {} / {f}", .{ mode, msg });
+
+        switch (msg.event) {
+            .device_add => {
+                const port = &device.ports[msg.id.index()];
+                if (port.is_present) {
+                    logger.err("device sent device_add twice for port {}", .{msg.id.index()});
+                }
+                port.is_present = true;
+
+                // Sent by the driver in response to the device’s VIRTIO_CONSOLE_PORT_ADD message,
+                // to indicate that the port is ready to be used.
+                // A value of 1 indicates success, and 0 indicates failure.
+                device.send_control_msg(.{
+                    .id = msg.id,
+                    .event = .port_ready,
+                    .value = 1,
+                });
+
+                // This message is sent by both the device and the driver.
+                // value indicates the state: 0 (port closed) or 1 (port open).
+                // This allows for ports to be used directly by guest and host processes
+                // to communicate in an application-defined manner.
+                device.send_control_msg(.{
+                    .id = msg.id,
+                    .event = .port_open,
+                    .value = 1,
+                });
+            },
+
+            // Sent by the device to nominate a port as a console port.
+            // There MAY be more than one console port.
+            .console_port => {
+                const port = &device.ports[msg.id.index()];
+                port.is_console = true;
+            },
+
+            else => {
+                logger.warn("unsupported control event: {} => {f}", .{ msg.event, msg });
+            },
+        }
+
+        // Feed the message back:
+        msg.* = undefined;
+        device.ctrl_rx.submit_descriptor(.device_write, Control_Message, msg);
+    }
+}
+
+const Port = struct {
+    const ReceiveBuffer = [receive_buffer_size]u8;
+
+    id: usize,
+    driver: Driver,
+    transmitq: virtio.queue.VirtQ(queue_size),
+    receiveq: virtio.queue.VirtQ(queue_size),
+
+    receive_buffers: [queue_size]ReceiveBuffer = undefined,
+
+    /// read position inside ready_buffer. when beyond buffer end, ready_buffer is exhausted.
+    ready_buffer_pos: usize = receive_buffer_size,
+
+    /// a buffer containing already received data.
+    ready_buffer: ReceiveBuffer = undefined,
+
+    /// If `true`, the host device told us that the port is actually available.
+    is_present: bool = false,
+
+    /// If `true`, the host device told us that the port is a console port.
+    is_console: bool = false,
+};
+
+fn read_ready_data(driver: *Driver, buffer: []u8) ashet.io.serial.Device.Read_Result {
+    const port: *Port = driver.resolve(Port, "driver");
+
+    if (buffer.len == 0)
+        return .{ 0, .none };
+
+    var write_offset: usize = 0;
+
+    while (true) {
+        const available = port.ready_buffer.len - port.ready_buffer_pos;
+        if (available > 0) {
+            const taken = @min(buffer.len - write_offset, available);
+            @memcpy(
+                buffer[write_offset..][0..taken],
+                port.ready_buffer[port.ready_buffer_pos..][0..taken],
+            );
+            port.ready_buffer_pos += taken;
+            write_offset += taken;
+
+            if (write_offset >= buffer.len) {
+                std.debug.assert(write_offset == buffer.len);
+                return .{ write_offset, .none };
+            }
+        }
+        std.debug.assert(port.ready_buffer_pos >= port.ready_buffer.len);
+
+        const used = port.receiveq.try_fetch_used(.auto_release) orelse return .{ write_offset, .none };
+
+        // We trust our host driver:
+        std.debug.assert(used.len <= port.receive_buffers[0].len);
+
+        const index = used.id.index();
+
+        const rx_buffer = &port.receive_buffers[index];
+
+        port.ready_buffer_pos = port.ready_buffer.len - used.len;
+        @memcpy(
+            port.ready_buffer[port.ready_buffer_pos..],
+            rx_buffer[0..used.len],
+        );
+
+        // logger.debug("received data from serial {}: id={}, len={}", .{
+        //     port.id,
+        //     used.id,
+        //     used.len,
+        // });
+        // logger.debug("  data:       '{x}'", .{rx_buffer[0..used.len]});
+
+        port.receiveq.submit_descriptor_slice(.device_write, u8, rx_buffer);
     }
 
     return .{ 0, .none };
 }
 
 fn write_ready_data(driver: *Driver, data: []const u8) usize {
-    const device: *Port = driver.resolve(Port, "driver");
+    const port: *Port = driver.resolve(Port, "driver");
 
-    logger.info("discarding data for serial {}: {x}", .{ device.id, data });
+    // TODO: Implement this with a potentially asynchronous approach
+    //       if it shows necessary.
+    port.transmitq.submit_descriptor_slice(.device_read, u8, data);
+    const used = port.transmitq.wait_used(.auto_release);
 
-    return 0;
+    return used.len;
+
+    // logger.info("discarding data for serial {}: {x}", .{ device.id, data });
 }
 
 comptime {

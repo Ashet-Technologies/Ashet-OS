@@ -34,7 +34,7 @@ pub fn NS16C550(comptime IO: type) type {
             return .{
                 .driver = .{
                     .name = name,
-                    .class = .{ .serial_device = .{
+                    .class = .{ .serial = .{
                         .id = id,
                         .read_ready = dri_read,
                         .write_ready = dri_write,

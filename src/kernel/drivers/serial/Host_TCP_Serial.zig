@@ -17,7 +17,7 @@ pub fn init(io: std.Io, endpoint: std.Io.net.IpAddress, id: ashet.abi.io.serial.
         .stream = try Tcp_Stream.connect(io, endpoint, .nonblocking),
         .driver = .{
             .name = "Hosted TCP Serial",
-            .class = .{ .serial_device = .{
+            .class = .{ .serial = .{
                 .id = id,
                 .read_ready = read_ready,
                 .write_ready = write_ready,
@@ -46,7 +46,7 @@ fn write_ready(driver: *Driver, bytes: []const u8) usize {
     }
 
     logger.warn("TCP serial port {d} is disconnected, dropping {d} bytes", .{
-        @backingInt(driver.class.serial_device.id), bytes.len,
+        @backingInt(driver.class.serial.id), bytes.len,
     });
     return bytes.len;
 }
