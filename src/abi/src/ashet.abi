@@ -769,6 +769,9 @@ namespace video {
 
         /// Another @`Present` operation is already scheduled.
         error AlreadyScheduled;
+
+        /// Kernel resources were exhausted.
+        error SystemResources;
     }
 
     /// A descriptor of memory-accessible pixel buffer.

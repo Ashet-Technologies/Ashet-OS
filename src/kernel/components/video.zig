@@ -329,7 +329,8 @@ pub const Output = struct {
             //  prevented by present_write_pixels_scheduled
             error.AlreadyScheduled => unreachable,
 
-            error.SystemResources => @panic("TODO: Handle this system resource exhaustion gracefully"), // TODO(work/gpu_rework)
+            // Forward exhaustion to userland
+            error.SystemResources => return call.finalize(ashet.abi.video.Present, error.SystemResources),
         };
     }
 
