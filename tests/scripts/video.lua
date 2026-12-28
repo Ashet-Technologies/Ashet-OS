@@ -154,12 +154,14 @@ function check_buffer_mapping_liveness()
     end
 
     local function destroy_mapping()
+        assert(mapping ~= nil)
         ashet.resources.release(mapping)
         mapping = nil
     end
 
 
     local function destroy_framebuf()
+        assert(framebuf ~= nil)
         ashet.resources.release(framebuf)
         framebuf = nil
     end
@@ -185,7 +187,7 @@ function check_buffer_mapping_liveness()
             access_mapping,  -- both resources must be active here
             access_framebuf, -- both resources must be active here
             destroy_framebuf,
-            access_mapping, -- internal back buffer must still be kept alive
+            access_mapping,  -- internal back buffer must still be kept alive
             destroy_mapping,
         },
     }

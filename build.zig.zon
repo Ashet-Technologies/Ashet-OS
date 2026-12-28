@@ -37,6 +37,9 @@
         .remote_rpc = .{
             .path = "src/tools/remote-rpc",
         },
+        .testsuite = .{
+            .path = "src/testsuite",
+        },
         .gui_designer = .{
             .path = "src/tools/gui-designer",
         },

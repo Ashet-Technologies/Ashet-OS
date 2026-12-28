@@ -133,6 +133,14 @@ pub fn build(b: *std.Build) void {
         }
     }
 
+    const testsuite = b.dependency("testsuite", .{});
+    const install_lua_definitions = b.addInstallDirectory(.{
+        .source_dir = testsuite.namedLazyPath("definitions.lua.d"),
+        .install_dir = .prefix,
+        .install_subdir = "definitions.lua.d",
+    });
+    b.getInstallStep().dependOn(&install_lua_definitions.step);
+
     // Dependencies:
 
     const debugfilter_dep = b.dependency("debugfilter", .{});

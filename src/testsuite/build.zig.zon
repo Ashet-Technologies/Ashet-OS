@@ -23,6 +23,8 @@
         "keymaps.zig",
         "runner.zig",
         "lua.zig",
+        "lua_definitions.zig",
+        "rpc_definitions.lua",
         "qemu.zig",
         "hosted.zig",
         "image.zig",
