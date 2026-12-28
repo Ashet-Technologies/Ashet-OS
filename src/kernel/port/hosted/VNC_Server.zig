@@ -181,7 +181,6 @@ fn write_vnc_pixels(
     stride: usize,
     mode: ashet.abi.video.PresentMode,
 ) void {
-    // TODO(gpu_support): Improve this function to utilize the provided information.
     const server: *VNC_Server = @ptrCast(@alignCast(context.?));
 
     _ = rectangle;

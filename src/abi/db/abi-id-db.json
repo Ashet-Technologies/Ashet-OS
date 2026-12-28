@@ -2583,6 +2583,10 @@
     {
       "fqn": "video.Present.SystemResources",
       "uid": 646
+    },
+    {
+      "fqn": "draw.invalidate_framebuffer.Unsupported",
+      "uid": 647
     }
   ]
 }

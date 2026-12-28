@@ -345,6 +345,15 @@ pub const Framebuffer = struct {
         };
     }
 
+    pub fn invalidate(fb: *Framebuffer, region: Rectangle) error{Unsupported}!void {
+        if (fb.type != .memory)
+            return error.Unsupported;
+
+        logger.err("TODO:Framebuffer.invalidate({f})", .{region});
+
+        @panic("TODO(gpu_support): Implement memory framebuffer invalidation!");
+    }
+
     pub fn resolve_font(fb: *Framebuffer, font_handle: ashet.abi.Font) !*const fonts.FontInstance {
         _ = fb;
         _ = font_handle;

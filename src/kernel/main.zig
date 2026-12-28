@@ -316,6 +316,9 @@ fn threaded_kernel_init_unchecked(_: ?*anyopaque) callconv(.ashetos) u32 {
 /// up and running. If we would try loading the application from
 /// the `main()` function, we'd be blocking.
 fn threaded_kernel_init() !void {
+    log.info("load splash screen to video outputs", .{});
+    try video.load_splash_screens();
+
     log.info("initialize graphics subsystem...", .{});
     try graphics.initialize();
 

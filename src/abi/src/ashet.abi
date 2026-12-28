@@ -555,6 +555,9 @@ namespace video {
     ///       the operation, but delays by nearly a full frame.
     ///
     /// NOTE: Depending on the transport method of the video output, the completion may have additional unknown latencies.
+    ///
+    /// NOTE: This operation may use a synthetic video timer, as the video output may not support
+    ///       waiting on a vertical blanking interval at all (or even has this concept).
     async_call WaitForVBlank {
         in      output: VideoOutput;
 
@@ -1539,20 +1542,24 @@ namespace draw {
     syscall get_framebuffer_memory {
         in    fb: Framebuffer;
         out   memory: video.VideoMemory;
+
         error InvalidHandle;
+
+        /// The framebuffer `fb` is not a framebuffer created with @`create_memory_framebuffer`.
         error Unsupported;
     }
 
-    //? TODO(gpu_refactor): Make this syscall only be usable for memory framebuffers.
-    //?
-    //? /// Marks a portion of the framebuffer as changed and forces the OS to
-    //? /// perform an update action if necessary.
-    //? syscall invalidate_framebuffer {
-    //?     in fb: Framebuffer;
-    //?     in area: Rectangle;
+    /// Marks a portion of the framebuffer as changed and forces the OS to
+    /// perform an update action if necessary.
+    syscall invalidate_framebuffer {
+        in fb: Framebuffer;
+        in area: Rectangle;
 
-    //?     error InvalidHandle;
-    //? }
+        error InvalidHandle;
+
+        /// The framebuffer `fb` is not a framebuffer created with @`create_memory_framebuffer`.
+        error Unsupported;
+    }
 
     /// Renders the provided Ashet Graphics Protocol @`sequence` into @`target` framebuffer.
     ///

@@ -310,17 +310,11 @@ pub const Output = struct {
         // on behalf of the caller to forward the pixels.
 
         const size = mapping.output.properties.resolution;
-        mapping.present_write_pixels = .init(
-            undefined, // we already have resolved the video output
-            .new(.zero, size),
-            mapping.video_memory.get_slice(size),
-            mapping.video_memory.stride,
-            mode,
-        );
+        mapping.present_write_pixels = .new(undefined); // we don't care about the ARC params
         mapping.present_write_pixels_scheduled = true;
         mapping.present_write_pixels.arc.tag = @intFromPtr(call); // safe original call
 
-        ashet.overlapped.schedule(
+        const nested_call = ashet.overlapped.schedule_without_forward(
             call.resource_owner,
             call.context,
             &mapping.present_write_pixels.arc,
@@ -331,6 +325,22 @@ pub const Output = struct {
 
             // Forward exhaustion to userland
             error.SystemResources => return call.finalize(ashet.abi.video.Present, error.SystemResources),
+        };
+        errdefer @compileError("must not error after this");
+
+        // Manually pass the ARC params here:
+        output.begin_write_pixels(
+            nested_call,
+            .new(.zero, size),
+            mapping.video_memory.get_slice(size),
+            mapping.video_memory.stride,
+            mode,
+        ) catch |err| switch (err) {
+            error.InvalidRegion,
+            error.InvalidOperation,
+            error.InvalidStride,
+            error.BufferSize,
+            => unreachable, // We never meet any of these problems
         };
     }
 
@@ -595,17 +605,57 @@ pub fn initialize() !void {
                 index,
                 output.get_resolution(),
             });
-
-            // TODO(gpu_support): Implement splash screen loading for all targets:
-            // ashet.video.load_splash_screen(.{
-            //     .base = &fb.framebuffer,
-            //     .width = 640,
-            //     .height = 400,
-            //     .stride = 640,
-            // });
         }
     }
     next_expected_synthetic_frame = ashet.time.Instant.now().add_ms(synthetic_frame_time_ms);
+}
+
+/// Loads the splash screen memory to all screens that support
+pub fn load_splash_screens() !void {
+    const splash = &defaults.splash_screen;
+
+    const vmem: VideoMemory = .{ .base = splash.base, .stride = splash.stride };
+
+    const splash_mem = vmem.get_slice(.new(splash.width, splash.height));
+
+    for (video_outputs) |*output| {
+        const resolution = output.properties.resolution;
+
+        const dst_res: ashet.abi.Size = .new(
+            @min(resolution.width, splash.width),
+            @min(resolution.height, splash.height),
+        );
+
+        var write_pixels: ashet.abi.video.WritePixels = .new(undefined);
+
+        const call = try ashet.overlapped.schedule_without_forward(
+            ashet.multi_tasking.get_kernel_process(),
+            &ashet.multi_tasking.get_kernel_process().async_context,
+            &write_pixels.arc,
+            null,
+        );
+        errdefer call.finalize(ashet.abi.video.WritePixels, error.IoError);
+
+        try output.begin_write_pixels(
+            call,
+            .{
+                .x = @intCast((resolution.width - dst_res.width) / 2),
+                .y = @intCast((resolution.height - dst_res.height) / 2),
+                .width = dst_res.width,
+                .height = dst_res.height,
+            },
+            splash_mem,
+            splash.stride,
+            .immediate,
+        );
+
+        var completed: [1]?*ashet.abi.overlapped.ARC = .{&write_pixels.arc};
+        const cnt = try ashet.overlapped.await_completion_of(
+            &ashet.multi_tasking.get_kernel_process().async_context,
+            &completed,
+        );
+        std.debug.assert(cnt == 1);
+    }
 }
 
 ///Ticks the video subsystem

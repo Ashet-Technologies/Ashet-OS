@@ -562,12 +562,10 @@ pub const syscalls = struct {
 
         /// Marks a portion of the framebuffer as changed and forces the OS to
         /// perform an update action if necessary.
-        pub fn invalidate_framebuffer(framebuffer: abi.Framebuffer, region: abi.Rectangle) error{InvalidHandle}!void {
+        pub fn invalidate_framebuffer(framebuffer: abi.Framebuffer, region: abi.Rectangle) error{ InvalidHandle, Unsupported }!void {
             _, const fb = try resolve_typed_resource(ashet.graphics.Framebuffer, framebuffer.as_resource());
 
-            _ = fb;
-            _ = region;
-            not_implemented_yet(@src()); // TODO(gpu_support)
+            return try fb.invalidate(region);
         }
 
         // Drawing:

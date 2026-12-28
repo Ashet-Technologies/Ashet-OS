@@ -149,8 +149,11 @@ const async_call_handlers = std.EnumArray(ashet.abi.overlapped.ARC.Type, AsyncHa
     .io_i2c_execute = AsyncHandler.wrap(ashet.io.i2c.execute_async),
 });
 
-/// Schedules a new overlapped event from the given thread and context.
-pub fn schedule(resource_owner: *ashet.multi_tasking.Process, context: *Context, event: *ARC, continuation: ?Continuation) error{ SystemResources, AlreadyScheduled }!void {
+/// Schedules a new overlapped event from the given thread and context,
+/// but does not invoke the handler.
+///
+/// Returns the created async call.
+pub fn schedule_without_forward(resource_owner: *ashet.multi_tasking.Process, context: *Context, event: *ARC, continuation: ?Continuation) error{ SystemResources, AlreadyScheduled }!*AsyncCall {
     if (context.get_call_object(event) != null) {
         // when we're already in a queue, we cannot schedule the same ARC again:
         return error.AlreadyScheduled;
@@ -169,7 +172,15 @@ pub fn schedule(resource_owner: *ashet.multi_tasking.Process, context: *Context,
 
     context.in_flight.append(&call.owner_link);
 
+    return call;
+}
+
+/// Schedules a new overlapped event from the given thread and context.
+pub fn schedule(resource_owner: *ashet.multi_tasking.Process, context: *Context, event: *ARC, continuation: ?Continuation) error{ SystemResources, AlreadyScheduled }!void {
     const handler = async_call_handlers.get(event.type);
+
+    const call = try schedule_without_forward(resource_owner, context, event, continuation);
+
     handler.call(call);
 }
 
@@ -396,6 +407,8 @@ pub fn destroy(context: *Context) void {
 pub const Continuation = struct {
     const Fn = fn (ctx: ?*anyopaque, call: *AsyncCall) void;
 
+    pub const discard_result: Continuation = .{ .ctx = null, .invoke_fn = discard_fn };
+
     invoke_fn: *const Fn,
     ctx: ?*anyopaque,
 
@@ -410,6 +423,11 @@ pub const Continuation = struct {
 
     pub fn invoke(c: Continuation, call: *AsyncCall) void {
         c.invoke_fn(c.ctx, call);
+    }
+
+    fn discard_fn(ctx: ?*anyopaque, call: *AsyncCall) void {
+        _ = ctx;
+        _ = call;
     }
 };
 

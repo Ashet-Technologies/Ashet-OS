@@ -171,7 +171,8 @@ pub fn main() !void {
 
         try mapping.present(.vblank);
 
-        // TODO(gpu_support): Remove this call once properly implemented:
+        // We still need to manually await a vertical blanking interval, as not all
+        // output devices support vertical blanking at all (e.g. virtio)
         _ = try ashet.overlapped.performOne(ashet.video.WaitForVBlank, .{
             .output = @ptrCast(video_output),
         });
