@@ -18,6 +18,7 @@ const CliOptions = struct {
     help: bool = false,
     config: []const u8 = "",
     @"artifacts-dir": []const u8 = "zig-out/testsuite-runs",
+    @"coverage-plugin": ?[]const u8 = null,
     @"boot-timeout": duration.Duration = timeout_defaults.boot,
     @"wait-timeout": duration.Duration = timeout_defaults.console_wait,
     @"script-timeout": duration.Duration = timeout_defaults.script,
@@ -30,6 +31,7 @@ const CliOptions = struct {
             .help = "Show this help",
             .config = "Required launch profile",
             .@"artifacts-dir" = "Artifact directory (default: zig-out/testsuite-runs)",
+            .@"coverage-plugin" = "QEMU coverage plugin for the RV32 kernel (writes lcov.info)",
             .@"boot-timeout" = "Guest startup timeout (default: 60s)",
             .@"wait-timeout" = "Console wait timeout (default: 10s)",
             .@"script-timeout" = "Script timeout (default: 120s)",
@@ -41,6 +43,7 @@ const Options = struct {
     config_path: []const u8,
     script: []const u8,
     artifacts_dir: []const u8,
+    coverage_plugin: ?[]const u8,
     timeouts: runner.Timeouts,
 
     fn from_cli(cli: CliOptions, positionals: []const [:0]const u8) !Options {
@@ -49,6 +52,11 @@ const Options = struct {
         }
         if (cli.@"artifacts-dir".len == 0) {
             return error.EmptyOptionValue;
+        }
+        if (cli.@"coverage-plugin") |path| {
+            if (path.len == 0) {
+                return error.EmptyOptionValue;
+            }
         }
         if (positionals.len == 0 or positionals[0].len == 0) {
             return error.MissingScript;
@@ -66,6 +74,7 @@ const Options = struct {
             .config_path = cli.config,
             .script = positionals[0],
             .artifacts_dir = cli.@"artifacts-dir",
+            .coverage_plugin = cli.@"coverage-plugin",
             .timeouts = .{
                 .boot = cli.@"boot-timeout",
                 .console_wait = cli.@"wait-timeout",
@@ -119,10 +128,32 @@ fn run(init: std.process.Init, options: Options) !void {
         return diagnostics.path_error("read config", options.config_path, err);
     };
     var config_parser: config.Parser = .{ .allocator = allocator, .source = profile_source };
-    const profile = config_parser.parse() catch |err| {
+    var profile = config_parser.parse() catch |err| {
         std.debug.print("{s}:{d}: {t}\n", .{ options.config_path, config_parser.error_line, err });
         return error.Reported;
     };
+
+    const coverage = if (options.coverage_plugin) |plugin| blk: {
+        if (builtin.os.tag != .linux or profile.driver != .qemu) {
+            std.debug.print("--coverage-plugin requires a QEMU profile on a Linux host\n", .{});
+            return error.Reported;
+        }
+        const kernel = profile.symbols.get("kernel") orelse {
+            std.debug.print("{s}: --coverage-plugin requires a kernel ELF in [symbols]\n", .{options.config_path});
+            return error.Reported;
+        };
+        break :blk .{
+            .plugin = cwd.realPathFileAlloc(io, plugin, allocator) catch |err| {
+                return diagnostics.path_error("resolve coverage plugin", plugin, err);
+            },
+            .elf = cwd.realPathFileAlloc(io, kernel, allocator) catch |err| {
+                return diagnostics.path_error("resolve kernel ELF", kernel, err);
+            },
+            .source_root = cwd.realPathFileAlloc(io, "src/kernel", allocator) catch |err| {
+                return diagnostics.path_error("resolve kernel source directory", "src/kernel", err);
+            },
+        };
+    } else null;
 
     if (profile.driver == .hosted and profile.driver.hosted.launch_mode(builtin.os.tag) == null) {
         if (builtin.os.tag == .windows and profile.driver.hosted.os == .linux) {
@@ -160,7 +191,30 @@ fn run(init: std.process.Init, options: Options) !void {
     try init.environ_map.put("NOCOLOR", "1");
 
     switch (profile.driver) {
-        .qemu => try run_backend(qemu.Qemu, init, options, profile, statements, dir, scratch),
+        .qemu => {
+            const report_name = "lcov.info";
+            if (coverage) |paths| {
+                const output = try std.fs.path.join(allocator, &.{ artifacts, report_name });
+                profile = try profile.with_coverage(allocator, paths.plugin, paths.elf, output, paths.source_root);
+            }
+            run_backend(qemu.Qemu, init, options, profile, statements, dir, scratch) catch |err| {
+                if (coverage != null) {
+                    std.debug.print("QEMU log: {s}/{s}\n", .{ artifacts, qemu.log_name });
+                }
+                return err;
+            };
+            if (coverage != null) {
+                const size = if (dir.openFile(io, report_name, .{})) |file| blk: {
+                    defer file.close(io);
+                    break :blk file.length(io) catch 0;
+                } else |_| 0;
+                if (size == 0) {
+                    std.debug.print("Coverage report missing or empty. See {s}/{s}\n", .{ artifacts, qemu.log_name });
+                    return error.Reported;
+                }
+                std.debug.print("Coverage: {s}/{s}\n", .{ artifacts, report_name });
+            }
+        },
         .hosted => try run_backend(hosted.Hosted, init, options, profile, statements, dir, scratch),
     }
 

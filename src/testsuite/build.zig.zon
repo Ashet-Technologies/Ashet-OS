@@ -29,6 +29,7 @@
         "hosted.zig",
         "image.zig",
         "tests.zig",
+        "coverage",
         "README.md",
     },
 }

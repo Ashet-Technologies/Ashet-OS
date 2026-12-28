@@ -17,6 +17,39 @@ connect COM2 to Lua RPC. Profiles can also define `arg=-chardev $RPC,id=rpc_dev`
 and attach a guest device with `chardev=rpc_dev`. The runner opens the RPC
 socket for scripts with Lua commands and uses QEMU's `null` backend otherwise.
 
+## RV32 kernel coverage
+
+On Linux, build the optional Zig collector with `pkg-config`, the elfutils
+`libdw` development library, and the GLib headers required by QEMU's plugin API.
+Use a plugin-enabled `qemu-system-riscv32` on `PATH` and the `qemu-plugin.h` from
+that QEMU's version. The pinned QEMU used by `just test` has plugins disabled.
+
+From the repository root, build a test image with debug info and run a smoke
+script using the existing RV32 profile. Replace the include directory below
+with the location of your QEMU header.
+
+```sh
+zig-0.17.1 build -Dtest-image rv32-qemu-virt
+zig-0.17.1 build --build-file src/testsuite/build.zig --prefix zig-out install
+zig-0.17.1 build --build-file src/testsuite/build.zig --prefix zig-out \
+  -Dqemu-plugin-include=/path/to/qemu/include/plugins coverage-plugin
+./zig-out/bin/testsuite --config tests/configs/rv32-qemu-virt.ini \
+  --coverage-plugin zig-out/lib/libashet-coverage.so tests/scripts/bios.smoke
+```
+
+The profile's `[symbols]` entry `kernel` must point to the unstripped ELF from
+the same build as the boot image. The runner prints the path to `lcov.info` in
+its run directory. The report lists executable lines in `src/kernel`, using
+`1` if any instruction on a line was reached and `0` if it was missed. The
+plugin writes the report at QEMU exit. A forced termination can leave it
+absent. Check the run's `qemu.log` for plugin diagnostics.
+
+Install [CoverLens](https://marketplace.visualstudio.com/items?itemName=fogio.coverlens)
+in VS Code to see file totals in its Explorer panel and line coverage in the
+editor. Open the repository root as the workspace. To view just one run, set
+`coverlens.coverageFiles` to that report's workspace-relative path and run
+**CoverLens: Reload Coverage Files**.
+
 ## Script commands
 
 | Statement                                        | Behavior                                                                                                                            |

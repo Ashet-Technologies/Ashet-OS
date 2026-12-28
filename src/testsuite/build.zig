@@ -38,6 +38,8 @@ pub fn build(b: *std.Build) void {
     }) });
     b.step("test", "Run testsuite unit tests").dependOn(&b.addRunArtifact(tests).step);
 
+    add_coverage_step(b);
+
     const generator = b.addExecutable(.{
         .name = "lua-definitions-gen",
         .root_module = b.createModule(.{
@@ -54,6 +56,36 @@ pub fn build(b: *std.Build) void {
     generate.addFileArg2(abi.namedLazyPath("ashet-abi.json"), .{});
     const definitions = generate.addOutputDirectoryArg2("definitions.lua.d", .{});
     b.addNamedLazyPath("definitions.lua.d", definitions);
+}
+
+fn add_coverage_step(b: *std.Build) void {
+    const step = b.step("coverage-plugin", "Build the optional QEMU RV32 coverage plugin");
+    if (b.graph.host.result.os.tag != .linux) {
+        step.dependOn(&b.addFail("The coverage plugin requires a Linux host").step);
+        return;
+    }
+
+    const include_dir = b.option([]const u8, "qemu-plugin-include", "Directory containing the host QEMU's qemu-plugin.h") orelse "/usr/include";
+    const bindings = b.addTranslateC(.{
+        .root_source_file = b.path("coverage/bindings.h"),
+        .target = b.graph.host,
+        .optimize = .safe,
+    });
+    bindings.addIncludePath(.{ .cwd_relative = include_dir });
+    bindings.linkSystemLibrary("libdw", .{ .use_pkg_config = .force });
+    bindings.linkSystemLibrary("glib-2.0", .{ .use_pkg_config = .force });
+
+    const plugin = b.addLibrary(.{
+        .name = "ashet-coverage",
+        .linkage = .dynamic,
+        .root_module = b.createModule(.{
+            .root_source_file = b.path("coverage/coverage.zig"),
+            .target = b.graph.host,
+            .optimize = .safe,
+            .imports = &.{.{ .name = "coverage-bindings", .module = bindings.createModule() }},
+        }),
+    });
+    step.dependOn(&b.addInstallArtifact(plugin, .{}).step);
 }
 
 // Embed the same layouts the guest uses so text translation tracks layout changes.

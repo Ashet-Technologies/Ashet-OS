@@ -85,6 +85,27 @@ test "QEMU profile preserves argument order and symbol paths" {
     try testing.expectEqualStrings("debug/kernel.elf", profile.symbols.get("kernel").?);
 }
 
+test "QEMU coverage paths form one argument with QEMU comma escaping" {
+    var arena: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena.deinit();
+    const allocator = arena.allocator();
+
+    const profile: config.Config = .{
+        .driver = .qemu,
+        .executable = "qemu-system-riscv32",
+        .args = &.{.{ .literal = "-snapshot" }},
+        .symbols = .empty,
+    };
+    const coverage = try profile.with_coverage(allocator, "/one, two/plugin.so", "/kernel=x.elf", "/run/lcov.info", "/source");
+    const args = try coverage.argv(allocator, "/syslog", "/qmp", null);
+    try testing.expectEqualDeep(&[_][]const u8{
+        "qemu-system-riscv32",
+        "-snapshot",
+        "-plugin",
+        "file=/one,, two/plugin.so,elf=/kernel=x.elf,out=/run/lcov.info,source_root=/source",
+    }, args);
+}
+
 test "QEMU profile defines the named RPC chardev with or without a Lua client" {
     const source =
         \\[system]

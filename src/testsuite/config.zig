@@ -44,6 +44,39 @@ pub const Config = struct {
     symbols: std.StringHashMapUnmanaged([]const u8),
     has_rpc: bool = false,
 
+    /// Appends the coverage plugin to a QEMU profile.
+    pub fn with_coverage(self: Config, allocator: std.mem.Allocator, plugin: []const u8, elf: []const u8, output: []const u8, source_root: []const u8) !Config {
+        std.debug.assert(self.driver == .qemu);
+
+        var spec = std.Io.Writer.Allocating.init(allocator);
+        defer spec.deinit();
+        const keys = [_][]const u8{ "file", "elf", "out", "source_root" };
+        const paths = [_][]const u8{ plugin, elf, output, source_root };
+        for (keys, paths, 0..) |key, path, index| {
+            if (index != 0) {
+                try spec.writer.writeByte(',');
+            }
+            try spec.writer.print("{s}=", .{key});
+
+            // QEMU treats a doubled comma as part of the option value.
+            var parts = std.mem.splitScalar(u8, path, ',');
+            try spec.writer.writeAll(parts.first());
+            while (parts.next()) |part| {
+                try spec.writer.writeAll(",,");
+                try spec.writer.writeAll(part);
+            }
+        }
+
+        const args = try allocator.alloc(Argument, self.args.len + 2);
+        errdefer allocator.free(args);
+        @memcpy(args[0..self.args.len], self.args);
+        args[self.args.len..][0..2].* = .{ .{ .literal = "-plugin" }, .{ .literal = try spec.toOwnedSlice() } };
+
+        var result = self;
+        result.args = args;
+        return result;
+    }
+
     /// Builds the QEMU command line in the caller's arena using the selected socket paths.
     pub fn argv(
         self: Config,

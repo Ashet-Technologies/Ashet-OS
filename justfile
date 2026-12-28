@@ -74,7 +74,10 @@ test-rv32:
     rm -rf zig-out/testsuite-runs/*
 
     # ./zig-out/bin/testsuite --config tests/configs/rv32-qemu-virt.ini      tests/scripts/bios.smoke
-    ./zig-out/bin/testsuite --config tests/configs/rv32-qemu-virt.ini      tests/scripts/video.smoke
+    ./zig-out/bin/testsuite \
+        --config tests/configs/rv32-qemu-virt.coverage.ini \
+        --coverage-plugin zig-out/lib/libashet-coverage.so \
+        tests/scripts/video.smoke
 
     # ./zig-out/bin/debug-filter --elf kernel=./zig-out/rv32-qemu-virt/kernel.elf \
         qemu-system-riscv32 \
