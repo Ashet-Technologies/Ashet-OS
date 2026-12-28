@@ -7,6 +7,7 @@ const duration = @import("duration.zig");
 const runner = @import("runner.zig");
 const maps = @import("keymaps");
 const image = @import("image.zig");
+const lua = @import("lua.zig");
 
 const testing = std.testing;
 
@@ -38,6 +39,7 @@ test "QEMU profile preserves argument order and symbol paths" {
         \\# BIOS profile
         \\[system]
         \\driver=qemu # backend
+        \\target="x86-pc-generic"
         \\[qemu] # arguments
         \\exe="./tools/my qemu"
         \\arg=-serial $SYSLOG
@@ -56,6 +58,8 @@ test "QEMU profile preserves argument order and symbol paths" {
     const allocator = arena.allocator();
     var parser: config.Parser = .{ .allocator = allocator, .source = source };
     const profile = try parser.parse();
+    try testing.expectEqual(config.Target.@"x86-pc-generic", profile.target);
+    try testing.expectEqual(abi.Platform.x86, profile.target.get_platform());
     try testing.expect(profile.has_rpc);
     const args = try profile.argv(allocator, "/syslog", "/qmp", "/rpc");
 
@@ -92,6 +96,7 @@ test "QEMU coverage paths form one argument with QEMU comma escaping" {
 
     const profile: config.Config = .{
         .driver = .qemu,
+        .target = .@"rv32-qemu-virt",
         .executable = "qemu-system-riscv32",
         .args = &.{.{ .literal = "-snapshot" }},
         .symbols = .empty,
@@ -110,6 +115,7 @@ test "QEMU profile defines the named RPC chardev with or without a Lua client" {
     const source =
         \\[system]
         \\driver=qemu
+        \\target=rv32-qemu-virt
         \\[qemu]
         \\exe=qemu
         \\arg=-serial $SYSLOG
@@ -136,18 +142,18 @@ test "QEMU profile defines the named RPC chardev with or without a Lua client" {
 }
 
 test "QEMU profile requires syslog and QMP and rejects duplicate placeholders" {
-    const base = "[system]\ndriver=qemu\n[qemu]\nexe=qemu\n";
+    const base = "[system]\ndriver=qemu\ntarget=rv32-qemu-virt\n[qemu]\nexe=qemu\n";
     const cases = [_]struct { source: []const u8, err: anyerror, line: usize }{
-        .{ .source = base ++ "arg=-qmp $QMP\n", .err = error.MissingSyslog, .line = 5 },
-        .{ .source = base ++ "arg=-serial $SYSLOG\n", .err = error.MissingQmp, .line = 5 },
-        .{ .source = base ++ "arg=$SYSLOG\narg=$SYSLOG\n", .err = error.DuplicateSyslog, .line = 6 },
-        .{ .source = base ++ "arg=$QMP $QMP\n", .err = error.DuplicateQmp, .line = 5 },
-        .{ .source = base ++ "arg=$RPC $RPC\n", .err = error.DuplicateRpc, .line = 5 },
-        .{ .source = base ++ "arg=$RPC $RPC,id=rpc_dev\n", .err = error.DuplicateRpc, .line = 5 },
-        .{ .source = base ++ "arg=$RPC,id=\n", .err = error.InvalidRpcChardevId, .line = 5 },
-        .{ .source = base ++ "arg=$RPC,id=rpc_dev,server=on\n", .err = error.InvalidRpcChardevId, .line = 5 },
-        .{ .source = base ++ "arg=\"disk path\n", .err = error.UnclosedQuote, .line = 5 },
-        .{ .source = base ++ "arg= # no arguments\n", .err = error.ExpectedArgument, .line = 5 },
+        .{ .source = base ++ "arg=-qmp $QMP\n", .err = error.MissingSyslog, .line = 6 },
+        .{ .source = base ++ "arg=-serial $SYSLOG\n", .err = error.MissingQmp, .line = 6 },
+        .{ .source = base ++ "arg=$SYSLOG\narg=$SYSLOG\n", .err = error.DuplicateSyslog, .line = 7 },
+        .{ .source = base ++ "arg=$QMP $QMP\n", .err = error.DuplicateQmp, .line = 6 },
+        .{ .source = base ++ "arg=$RPC $RPC\n", .err = error.DuplicateRpc, .line = 6 },
+        .{ .source = base ++ "arg=$RPC $RPC,id=rpc_dev\n", .err = error.DuplicateRpc, .line = 6 },
+        .{ .source = base ++ "arg=$RPC,id=\n", .err = error.InvalidRpcChardevId, .line = 6 },
+        .{ .source = base ++ "arg=$RPC,id=rpc_dev,server=on\n", .err = error.InvalidRpcChardevId, .line = 6 },
+        .{ .source = base ++ "arg=\"disk path\n", .err = error.UnclosedQuote, .line = 6 },
+        .{ .source = base ++ "arg= # no arguments\n", .err = error.ExpectedArgument, .line = 6 },
     };
 
     var arena = std.heap.ArenaAllocator.init(testing.allocator);
@@ -161,10 +167,44 @@ test "QEMU profile requires syslog and QMP and rejects duplicate placeholders" {
     }
 }
 
+test "profiles require one valid Ashet OS target identifier" {
+    const system = "[system]\ndriver=qemu\n";
+    const backend = "[qemu]\nexe=qemu\narg=$SYSLOG $QMP\n";
+    const cases = [_]struct { target: []const u8, err: anyerror }{
+        .{ .target = "", .err = error.MissingTarget },
+        .{ .target = "target=x86\n", .err = error.InvalidTarget },
+        .{ .target = "target=x86-pc-generic-uefi\n", .err = error.InvalidTarget },
+        .{ .target = "target=arm-qemu-virt\ntarget=rv32-qemu-virt\n", .err = error.DuplicateTarget },
+    };
+
+    var arena: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena.deinit();
+    for (cases) |case| {
+        var parser: config.Parser = .{ .allocator = arena.allocator(), .source = try std.mem.concat(arena.allocator(), u8, &.{ system, case.target, backend }) };
+        try testing.expectError(case.err, parser.parse());
+    }
+}
+
+test "Lua sees the configured target and its platform without a guest connection" {
+    var temp = testing.tmpDir(.{});
+    defer temp.cleanup();
+    try temp.dir.writeFile(testing.io, .{
+        .sub_path = "metadata.lua",
+        .data = "assert(rpc.target == 'arm-qemu-virt' and rpc.platform == 'arm')\n",
+    });
+    const path = try temp.dir.realPathFileAlloc(testing.io, "metadata.lua", testing.allocator);
+    defer testing.allocator.free(path);
+
+    var vm: lua.VM = .{ .target = .@"arm-qemu-virt" };
+    defer vm.deinit();
+    try vm.execute(testing.io, testing.allocator, ".", .{ .lua_load = path }, std.math.maxInt(i64));
+}
+
 test "hosted profile appends the native transport arguments in order" {
     const source =
         \\[system]
         \\driver=hosted
+        \\target=x86-hosted-linux
         \\[hosted]
         \\exe="./hosted kernel"
         \\size=640x400
@@ -210,6 +250,7 @@ test "Windows hosted profile uses Wine on Linux and launches directly on Windows
     const source =
         \\[system]
         \\driver=hosted
+        \\target=x86-hosted-windows
         \\[hosted]
         \\os="windows" # target OS
         \\exe="./hosted kernel.exe"
@@ -242,7 +283,7 @@ test "Windows hosted profile uses Wine on Linux and launches directly on Windows
 }
 
 test "hosted profile checks dimensions and rejects QEMU placeholders" {
-    const base = "[system]\ndriver=hosted\n[hosted]\nexe=kernel.elf\n";
+    const base = "[system]\ndriver=hosted\ntarget=x86-hosted-linux\n[hosted]\nexe=kernel.elf\n";
     const cases = [_]struct { source: []const u8, err: anyerror }{
         .{ .source = base, .err = error.MissingScreenSize },
         .{ .source = base ++ "os=windows\n", .err = error.MissingScreenSize },
@@ -256,7 +297,7 @@ test "hosted profile checks dimensions and rejects QEMU placeholders" {
         .{ .source = base ++ "size=640x400\narg=$SYSLOG\n", .err = error.UnexpectedSyslog },
         .{ .source = base ++ "size=640x400\narg=$RPC\n", .err = error.UnexpectedRpc },
         .{ .source = base ++ "[qemu]\n", .err = error.ConflictingBackendSections },
-        .{ .source = "[system]\ndriver=hosted\n[qemu]\nexe=qemu\n", .err = error.MissingBackendSection },
+        .{ .source = "[system]\ndriver=hosted\ntarget=x86-hosted-linux\n[qemu]\nexe=qemu\n", .err = error.MissingBackendSection },
     };
 
     var arena = std.heap.ArenaAllocator.init(testing.allocator);

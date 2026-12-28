@@ -47,24 +47,27 @@ run machine:
 
 
 # Build the OS images and run the smoke test for every config.
-[env("PATH", test_qemu_bin + PATH_VAR_SEP + env("PATH"))]
-test: build-test-image build-testsuite    
-    ./zig-out/bin/testsuite --config tests/configs/x86-hosted-linux.ini   tests/scripts/video.smoke
-    ./zig-out/bin/testsuite --config tests/configs/x86-hosted-windows.ini tests/scripts/video.smoke
-
-    # TODO: ./zig-out/bin/testsuite --config tests/configs/arm-ashet-hc.ini       tests/scripts/bios.smoke
-    ./zig-out/bin/testsuite --config tests/configs/arm-ashet-vhc.ini       tests/scripts/bios.smoke
-    # TODO: ./zig-out/bin/testsuite --config tests/configs/rv32-ashet-base.ini    tests/scripts/bios.smoke
-    ./zig-out/bin/testsuite --config tests/configs/rv32-qemu-virt.ini      tests/scripts/bios.smoke
-    ./zig-out/bin/testsuite --config tests/configs/x86-hosted-linux.ini    tests/scripts/bios.smoke
-    ./zig-out/bin/testsuite --config tests/configs/x86-hosted-windows.ini  tests/scripts/bios.smoke
-    ./zig-out/bin/testsuite --config tests/configs/x86-pc-generic-bios.ini tests/scripts/bios.smoke
-    ./zig-out/bin/testsuite --config tests/configs/x86-pc-generic-uefi.ini tests/scripts/bios.smoke
-    
+test: build-test-image build-testsuite \
+    (run-testsuite-full "tests/scripts/video.smoke") \
+    (run-testsuite-full "tests/scripts/bios.smoke")
     ./zig-out/bin/testsuite --config tests/configs/x86-hosted-linux.ini    tests/scripts/rpc.smoke
     ./zig-out/bin/testsuite --config tests/configs/x86-hosted-windows.ini  tests/scripts/rpc.smoke
     ./zig-out/bin/testsuite --config tests/configs/x86-pc-generic-bios.ini tests/scripts/rpc.smoke
     ./zig-out/bin/testsuite --config tests/configs/x86-pc-generic-uefi.ini tests/scripts/rpc.smoke
+
+
+[private]
+[env("PATH", test_qemu_bin + PATH_VAR_SEP + env("PATH"))]
+run-testsuite-full script: build-test-image build-testsuite
+    # TODO: ./zig-out/bin/testsuite --config tests/configs/arm-ashet-hc.ini       {{quote(script)}}
+    ./zig-out/bin/testsuite --config tests/configs/arm-ashet-vhc.ini       {{quote(script)}}
+    # TODO: ./zig-out/bin/testsuite --config tests/configs/rv32-ashet-base.ini    {{quote(script)}}
+    ./zig-out/bin/testsuite --config tests/configs/rv32-qemu-virt.ini      {{quote(script)}}
+    ./zig-out/bin/testsuite --config tests/configs/x86-hosted-linux.ini    {{quote(script)}}
+    ./zig-out/bin/testsuite --config tests/configs/x86-hosted-windows.ini  {{quote(script)}}
+    ./zig-out/bin/testsuite --config tests/configs/x86-pc-generic-bios.ini {{quote(script)}}
+    ./zig-out/bin/testsuite --config tests/configs/x86-pc-generic-uefi.ini {{quote(script)}}
+    
 
 # [env("PATH", test_qemu_bin + PATH_VAR_SEP + env("PATH"))]
 test-rv32:

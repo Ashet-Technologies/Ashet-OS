@@ -27,6 +27,14 @@
 
 rpc = {}
 
+---Ashet OS target identifier from the launch profile's `[system]` section.
+---@type string
+rpc.target = nil
+
+---Ashet OS platform identifier for this target.
+---@type "x86"|"arm"|"rv32"
+rpc.platform = nil
+
 ---Allocates guest memory and returns its address.
 ---@param size integer
 ---@param alignment integer

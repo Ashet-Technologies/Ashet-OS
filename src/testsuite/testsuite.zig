@@ -255,7 +255,7 @@ fn run_backend(
             .timeouts = options.timeouts,
             .output = .{ .io = io, .dir = dir },
             .script_dir = std.fs.path.dirname(options.script) orelse ".",
-            .lua_vm = .{ .client = client },
+            .lua_vm = .{ .client = client, .target = profile.target },
         };
         defer machine.lua_vm.deinit();
         machine.run(statements, boot_deadline) catch |err| {

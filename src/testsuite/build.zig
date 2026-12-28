@@ -9,10 +9,16 @@ pub fn build(b: *std.Build) void {
     const abi = b.dependency("ashet_abi", .{});
     const rpc = b.dependency("remote_rpc", .{ .target = target });
     const keymaps = keymap_module(b);
+    const ashet_abi = abi.module("ashet-abi");
+    const machine_id = b.createModule(.{
+        .root_source_file = b.path("../kernel/port/machine_id.zig"),
+        .imports = &.{.{ .name = "ashet-abi", .module = ashet_abi }},
+    });
 
     const imports: []const std.Build.Module.Import = &.{
         .{ .name = "zqmp", .module = zqmp },
-        .{ .name = "ashet-abi", .module = abi.module("ashet-abi") },
+        .{ .name = "ashet-abi", .module = ashet_abi },
+        .{ .name = "machine-id", .module = machine_id },
         .{ .name = "keymaps", .module = keymaps },
         .{ .name = "remote-rpc-client", .module = rpc.module("remote-rpc-client") },
         .{ .name = "remote-rpc-lua", .module = rpc.module("remote-rpc-lua") },

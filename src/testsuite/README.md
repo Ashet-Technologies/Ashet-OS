@@ -12,6 +12,11 @@ PATH="$test_qemu_bin:$PATH" src/testsuite/zig-out/bin/testsuite \
 On Linux, `just test` and CI put the pinned QEMU from `zig-pkg` on `PATH`
 for the smoke tests.
 
+Each launch profile declares `target` in `[system]` using the Ashet OS machine
+identifier, such as `x86-pc-generic` for both PC boot modes. Lua scripts can read
+this value from `rpc.target` and its platform from `rpc.platform` (`x86`, `arm`,
+or `rv32`).
+
 QEMU profiles can put `arg=-serial $RPC` after `arg=-serial $SYSLOG` to
 connect COM2 to Lua RPC. Profiles can also define `arg=-chardev $RPC,id=rpc_dev`
 and attach a guest device with `chardev=rpc_dev`. The runner opens the RPC

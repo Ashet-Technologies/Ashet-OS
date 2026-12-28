@@ -6,7 +6,14 @@ local BufferMappingSupport = video.OutputProperties.BufferMappingSupport
 local PresentMode = video.PresentMode
 local properties, output, released_output, back_buffer
 
-
+local expected_resolutions = {
+    ["arm-ashet-vhc"] = { width = 640, height = 400 },
+    ["arm-qemu-virt"] = { width = 640, height = 400 },
+    ["rv32-qemu-virt"] = { width = 640, height = 400 },
+    ["x86-hosted-linux"] = { width = 640, height = 400 },
+    ["x86-hosted-windows"] = { width = 640, height = 400 },
+    ["x86-pc-generic"] = { width = 800, height = 600 },
+}
 
 local function fails_with(operation, expected, action, ...)
     local ok, message = pcall(action, ...)
@@ -18,7 +25,7 @@ local function fails_with(operation, expected, action, ...)
 end
 
 function check_outputs()
-    assert(video.enumerate(nil) == 1, "expected one hosted video output")
+    assert(video.enumerate(nil) == 1, "expected one video output")
     local ids = rpc.Buffer(video.VideoOutputID, 1)
     ids[1] = invalid_id
     assert(video.enumerate(ids) == 1, "enumerate returned the wrong count")
@@ -27,12 +34,19 @@ function check_outputs()
 
     properties = video.query_output(primary)
     local size = properties.current_resolution
-    assert(size.width == 640 and size.height == 400, "expected a 640x400 hosted output")
-    assert(properties.flags.allows_partial_update, "hosted output should support partial updates")
+    local expected = expected_resolutions[rpc.target]
+    if expected then
+        assert(size.width == expected.width and size.height == expected.height,
+            ("%s expected %dx%d, got %dx%d"):format(rpc.target, expected.width, expected.height, size.width, size.height))
+    end
+    assert(size.width >= 3 and size.height >= 3, "video output is too small for the test rectangle")
+    assert(properties.flags.allows_partial_update, "video output should support partial updates")
     assert(properties.flags.allows_unsynchronized_present or properties.flags.allows_synchronized_present,
         "expected at least one supported presentation mode")
-    assert(properties.front_buffer_mapping == BufferMappingSupport.none, "unexpected hosted front buffer support")
-    assert(properties.back_buffer_mapping ~= BufferMappingSupport.none, "expected hosted back buffer support")
+    if rpc.target == "x86-hosted-linux" or rpc.target == "x86-hosted-windows" then
+        assert(properties.front_buffer_mapping == BufferMappingSupport.none, "unexpected hosted front buffer support")
+    end
+    assert(properties.back_buffer_mapping ~= BufferMappingSupport.none, "expected back buffer support")
     fails_with("query_output", "InvalidId", video.query_output, invalid_id)
 end
 
@@ -111,7 +125,14 @@ function check_mappings()
     assert(rpc.read(second_row, #pixel) == pixel, "mapped pixel could not be read back")
 
     fails_with("create_buffer_mapping", "AlreadyExists", video.create_buffer_mapping, output, BufferKind.back_buffer)
-    fails_with("create_buffer_mapping", "Unsupported", video.create_buffer_mapping, output, BufferKind.front_buffer)
+    if properties.front_buffer_mapping == BufferMappingSupport.none then
+        fails_with("create_buffer_mapping", "Unsupported", video.create_buffer_mapping, output, BufferKind.front_buffer)
+    else
+        local front_buffer = video.create_buffer_mapping(output, BufferKind.front_buffer)
+        local front_memory = video.get_video_memory(front_buffer)
+        assert(front_memory.width == size.width and front_memory.height == size.height, "invalid front buffer dimensions")
+        ashet.resources.release(front_buffer)
+    end
 end
 
 function check_present()
@@ -128,6 +149,8 @@ end
 
 function check_buffer_mapping_liveness()
     local output = video.acquire(primary)
+    local expected_size = video.query_output(primary).current_resolution
+
 
     local mapping, framebuf = nil, nil
 
@@ -144,8 +167,8 @@ function check_buffer_mapping_liveness()
     local function access_framebuf()
         assert(framebuf ~= nil)
         local size = ashet.draw.get_framebuffer_size(framebuf)
-        assert(size.width == 640)
-        assert(size.height == 400)
+        assert(size.width == expected_size.width)
+        assert(size.height == expected_size.height)
     end
 
     local function access_mapping()

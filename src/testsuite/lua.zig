@@ -3,6 +3,7 @@
 const std = @import("std");
 const rpc = @import("remote-rpc-client");
 const bindings = @import("remote-rpc-lua");
+const config = @import("config.zig");
 const dsl = @import("dsl.zig");
 const lua = bindings.c;
 
@@ -17,6 +18,7 @@ const Invocation = union(enum) {
 /// Owns the lazy interpreter and the optional connection for a single test.
 pub const VM = struct {
     client: ?rpc.Client = null,
+    target: ?config.Target = null,
     session: ?bindings.Session = null,
     state: ?State = null,
     io: std.Io = undefined,
@@ -103,6 +105,19 @@ fn configure(maybe_state: ?State) callconv(.c) c_int {
     const vm: *VM = @ptrCast(@alignCast(lua.lua_touserdata(state, 1).?));
     if (vm.session == null) {
         lua.luaL_openlibs(state);
+    }
+
+    if (vm.target) |target| {
+        if (vm.session != null) {
+            _ = lua.lua_getglobal(state, "rpc");
+        } else {
+            lua.lua_newtable(state);
+        }
+        bindings.value.push_string(state, @tagName(target));
+        lua.lua_setfield(state, -2, "target");
+        bindings.value.push_string(state, @tagName(target.get_platform()));
+        lua.lua_setfield(state, -2, "platform");
+        lua.lua_setglobal(state, "rpc");
     }
 
     _ = lua.lua_getglobal(state, "os");

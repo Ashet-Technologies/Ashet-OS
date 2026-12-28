@@ -3,6 +3,9 @@
 
 const std = @import("std");
 
+/// Identifies the Ashet OS machine selected by the launch profile.
+pub const Target = @import("machine-id").MachineID;
+
 pub const Driver = union(enum) {
     qemu,
     hosted: Hosted,
@@ -39,6 +42,7 @@ pub const ScreenSize = struct {
 
 pub const Config = struct {
     driver: Driver,
+    target: Target,
     executable: []const u8,
     args: []const Argument,
     symbols: std.StringHashMapUnmanaged([]const u8),
@@ -193,6 +197,7 @@ const ParseState = struct {
     sections: std.EnumSet(Section) = .{},
 
     driver: ?std.meta.Tag(Driver) = null,
+    target: ?Target = null,
     executable: ?[]const u8 = null,
     args: std.ArrayList(Argument) = .empty,
     symbols: std.StringHashMapUnmanaged([]const u8) = .empty,
@@ -259,15 +264,21 @@ const ParseState = struct {
         key: []const u8,
         words: *Words,
     ) !void {
-        if (!std.mem.eql(u8, key, "driver")) {
+        if (std.mem.eql(u8, key, "driver")) {
+            if (self.driver != null) {
+                return error.DuplicateDriver;
+            }
+            const driver = try words.single(allocator);
+            self.driver = std.meta.stringToEnum(std.meta.Tag(Driver), driver) orelse return error.UnsupportedDriver;
+        } else if (std.mem.eql(u8, key, "target")) {
+            if (self.target != null) {
+                return error.DuplicateTarget;
+            }
+            const target = try words.single(allocator);
+            self.target = std.meta.stringToEnum(Target, target) orelse return error.InvalidTarget;
+        } else {
             return error.UnknownSystemKey;
         }
-        if (self.driver != null) {
-            return error.DuplicateDriver;
-        }
-
-        const driver = try words.single(allocator);
-        self.driver = std.meta.stringToEnum(std.meta.Tag(Driver), driver) orelse return error.UnsupportedDriver;
     }
 
     fn read_backend(
@@ -360,6 +371,7 @@ const ParseState = struct {
 
     fn finish(self: ParseState) !Config {
         const driver = self.driver orelse return error.MissingDriver;
+        const target = self.target orelse return error.MissingTarget;
         const expected_section: Section = switch (driver) {
             .qemu => .qemu,
             .hosted => .hosted,
@@ -388,7 +400,14 @@ const ParseState = struct {
             },
         };
 
-        return .{ .driver = backend, .executable = executable, .args = self.args.items, .symbols = self.symbols, .has_rpc = self.has_rpc };
+        return .{
+            .driver = backend,
+            .target = target,
+            .executable = executable,
+            .args = self.args.items,
+            .symbols = self.symbols,
+            .has_rpc = self.has_rpc,
+        };
     }
 };
 
