@@ -18,12 +18,19 @@ test_qemu_bin := join(ZIG_LOCAL_PKG_DIR, "ashet_qemu-11.1.4-b0rKmGV6ACE9FhdziE8r
 [linux]
 test_qemu_bin := join(ZIG_LOCAL_PKG_DIR, "ashet_qemu-11.1.4-b0rKmGV6ACE9FhdziE8r4ebtuOoDjiGTqAvXjQsEW4kI", "x86_64-linux")
 
+# Builds the regular kernel images.
 build:
     {{zig}} build {{default_params}} --summary none -Doptimize-kernel={{optimize_kernel}} -Doptimize-apps={{optimize_apps}} rv32-qemu-virt
     {{zig}} build {{default_params}} --summary none -Doptimize-kernel={{optimize_kernel}} -Doptimize-apps={{optimize_apps}}
 
+# Builds the kernel images with the remote-rpc as init process.
 build-test-image:
     {{zig}} build {{default_params}} --summary none -Doptimize-kernel={{optimize_kernel}} -Doptimize-apps={{optimize_apps}} -Dtest-image
+
+# Builds the testsuite and runs the RPC unit tests.
+build-testsuite:
+    {{zig}} build {{default_params}} --build-file src/tools/remote-rpc/build.zig test
+    {{zig}} build {{default_params}} --build-file src/testsuite/build.zig --prefix zig-out install test
 
 run-avap-simulation:
     {{zig}} build {{default_params}} --summary none -Doptimize-kernel={{optimize_kernel}} -Doptimize-apps={{optimize_apps}} tools x86-hosted-linux
@@ -38,12 +45,10 @@ run-avap-simulation:
 run machine:
     {{zig}} build {{default_params}} --summary none -Doptimize-kernel={{optimize_kernel}} -Doptimize-apps={{optimize_apps}} -Dmachine={{machine}} tools run
 
+
 # Build the OS images and run the smoke test for every config.
 [env("PATH", test_qemu_bin + PATH_VAR_SEP + env("PATH"))]
-test: build-test-image
-    {{zig}} build {{default_params}} --build-file src/tools/remote-rpc/build.zig test
-    {{zig}} build {{default_params}} --build-file src/testsuite/build.zig --prefix zig-out install test
-    
+test: build-test-image build-testsuite    
     ./zig-out/bin/testsuite --config tests/configs/x86-hosted-linux.ini   tests/scripts/video.smoke
     ./zig-out/bin/testsuite --config tests/configs/x86-hosted-windows.ini tests/scripts/video.smoke
 
@@ -65,9 +70,13 @@ test: build-test-image
 test-rv32:
     {{zig}} build {{default_params}} --summary none -Doptimize-kernel={{optimize_kernel}} -Doptimize-apps={{optimize_apps}} -Dtest-image rv32-qemu-virt
     {{zig}} build {{default_params}} --build-file src/testsuite/build.zig --prefix zig-out install test
-    # ./zig-out/bin/testsuite --config tests/configs/rv32-qemu-virt.ini      tests/scripts/bios.smoke
+    
+    rm -rf zig-out/testsuite-runs/*
 
-    ./zig-out/bin/debug-filter --elf kernel=./zig-out/rv32-qemu-virt/kernel.elf \
+    # ./zig-out/bin/testsuite --config tests/configs/rv32-qemu-virt.ini      tests/scripts/bios.smoke
+    ./zig-out/bin/testsuite --config tests/configs/rv32-qemu-virt.ini      tests/scripts/video.smoke
+
+    # ./zig-out/bin/debug-filter --elf kernel=./zig-out/rv32-qemu-virt/kernel.elf \
         qemu-system-riscv32 \
             -machine virt \
             -cpu rv32 \

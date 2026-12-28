@@ -443,7 +443,7 @@ pub const BufferMapping = struct {
 
     pub const FramebufferLink = FramebufferList.Node;
 
-    pub const Destructor = ashet.resources.Destructor(@This(), _destroy);
+    pub const Destructor = ashet.resources.Destructor(@This(), destroy_mapping_handle);
 
     system_resource: ashet.resources.SystemResource = .{ .type = .video_buffer_mapping },
 
@@ -466,13 +466,32 @@ pub const BufferMapping = struct {
 
     pub const destroy = Destructor.destroy;
 
-    fn _destroy(mapping: *BufferMapping) void {
-        logger.warn("destroy BufferMapping...", .{});
-        // TODO(work/gpu_support): Destroying an explicitly BufferMapping resources
-        //                         must not destroy the internally existing shared
-        //                         mapped framebuffers:
-        //                         resources.destroy() will do that right now tho.
+    /// Destroys the resource if it doesn't also have framebuffers attached.
+    ///
+    /// This is the destruction path through the resource system.
+    fn destroy_mapping_handle(mapping: *BufferMapping) void {
+        logger.warn("destroy_mapping_handle(fbc={}, exclusive={}, soft={})...", .{
+            mapping.linked_framebuffers.len,
+            mapping.has_exclusive_user,
+            mapping.is_soft_buffer,
+        });
 
+        // When destroying a resource, it must still have a stable
+        // resource mapping:
+        std.debug.assert(mapping.has_exclusive_user);
+        mapping.has_exclusive_user = false;
+
+        // Only destroy the kernel object when the resource was the last
+        // reference. When linked framebuffers remain, don't destroy the resource.
+        if (mapping.linked_framebuffers.len == 0) {
+            mapping.destroy_now();
+        }
+    }
+
+    /// Actually destroys the resource, independent of existing mappings.
+    fn destroy_now(mapping: *BufferMapping) void {
+
+        // destroy potentially remaining attached framebuffers
         if (mapping.linked_framebuffers.len > 0) {
             // If we have any linked framebuffer resources, invalidate them
             // as the mapping is also gone:
@@ -532,6 +551,11 @@ pub const BufferMapping = struct {
 
     pub fn remove_framebuffer_link(mapping: *BufferMapping, link: *FramebufferLink) void {
         mapping.linked_framebuffers.remove(link);
+
+        if (!mapping.has_exclusive_user and mapping.linked_framebuffers.len == 0) {
+            logger.err("TODO: remove_framebuffer_link lead to a *destruction* event", .{});
+            mapping.destroy_now();
+        }
     }
 
     pub fn get_resolution(mapping: *const BufferMapping) Resolution {

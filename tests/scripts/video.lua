@@ -6,6 +6,8 @@ local BufferMappingSupport = video.OutputProperties.BufferMappingSupport
 local PresentMode = video.PresentMode
 local properties, output, released_output, back_buffer
 
+
+
 local function fails_with(operation, expected, action, ...)
     local ok, message = pcall(action, ...)
     local prefix = "ashet.video." .. operation .. ": " .. expected .. " ("
@@ -84,14 +86,16 @@ function check_writes()
     local outside = ashet.Rectangle { x = properties.current_resolution.width, y = 1, width = 2, height = 2 }
     fails_with("WritePixels", "InvalidRegion", video.WritePixels, output, outside, pixels, 3, PresentMode.immediate)
     fails_with("WritePixels", "InvalidStride", video.WritePixels, output, destination, pixels, 1, PresentMode.immediate)
-    fails_with("WritePixels", "BufferSize", video.WritePixels, output, destination, rpc.slice(pixels, 1, 4), 3, PresentMode.immediate)
-    fails_with("WritePixels", "InvalidHandle", video.WritePixels, released_output, destination, pixels, 3, PresentMode.immediate)
+    fails_with("WritePixels", "BufferSize", video.WritePixels, output, destination, rpc.slice(pixels, 1, 4), 3,
+        PresentMode.immediate)
+    fails_with("WritePixels", "InvalidHandle", video.WritePixels, released_output, destination, pixels, 3,
+        PresentMode.immediate)
     rpc.free(pixels)
 end
 
 function check_mappings()
-    
-    fails_with("create_buffer_mapping", "InvalidHandle", video.create_buffer_mapping, released_output, BufferKind.back_buffer)
+    fails_with("create_buffer_mapping", "InvalidHandle", video.create_buffer_mapping, released_output,
+        BufferKind.back_buffer)
     back_buffer = video.create_buffer_mapping(output, BufferKind.back_buffer)
     fails_with("get_video_memory", "InvalidHandle", video.get_video_memory, output)
 
@@ -99,7 +103,7 @@ function check_mappings()
     local size = properties.current_resolution
     assert(memory.width == size.width and memory.height == size.height, "invalid mapped dimensions")
     assert(memory.base ~= 0 and memory.stride >= memory.width, "invalid mapped address or stride")
-    
+
     local red = ashet.Color { hue = 0, value = 7, saturation = 3 }
     local pixel = string.char(bitstruct.to_int(ashet.Color, red))
     local second_row = memory.base + memory.stride * rpc.sizeOf(ashet.Color)
@@ -115,9 +119,88 @@ function check_present()
 end
 
 function check_implicit_delete()
-    ashet.process.debug.write_log(ashet.LogLevel.err, "before release") 
+    ashet.process.debug.write_log(ashet.LogLevel.err, "before release")
     ashet.resources.release(output)
-    ashet.process.debug.write_log(ashet.LogLevel.err, "after release") 
+    ashet.process.debug.write_log(ashet.LogLevel.err, "after release")
     fails_with("get_video_memory", "InvalidHandle", video.get_video_memory, back_buffer)
     fails_with("Present", "InvalidHandle", video.Present, back_buffer, PresentMode.immediate)
+end
+
+function check_buffer_mapping_liveness()
+    local output = video.acquire(primary)
+
+    local mapping, framebuf = nil, nil
+
+    local function create_mapping()
+        assert(mapping == nil)
+        mapping = video.create_buffer_mapping(output, video.BufferKind.back_buffer)
+    end
+
+    local function create_framebuf()
+        assert(framebuf == nil)
+        framebuf = ashet.draw.create_video_framebuffer(output)
+    end
+
+    local function access_framebuf()
+        assert(framebuf ~= nil)
+        local size = ashet.draw.get_framebuffer_size(framebuf)
+        assert(size.width == 640)
+        assert(size.height == 400)
+    end
+
+    local function access_mapping()
+        assert(mapping ~= nil)
+        local size = ashet.video.get_video_memory(mapping)
+    end
+
+    local function destroy_mapping()
+        ashet.resources.release(mapping)
+        mapping = nil
+    end
+
+
+    local function destroy_framebuf()
+        ashet.resources.release(framebuf)
+        framebuf = nil
+    end
+
+    sequences = {
+        -- destroy mapping before framebuf
+        {
+            create_mapping,
+            access_mapping,  -- mapping must be active here
+            create_framebuf,
+            access_mapping,  -- both resources must be active here
+            access_framebuf, -- both resources must be active here
+            destroy_mapping,
+            access_framebuf, -- internal back buffer must still be kept alive
+            destroy_framebuf,
+        },
+
+        -- destroy framebuf before mapping
+        {
+            create_mapping,
+            access_mapping,  -- mapping must be active here
+            create_framebuf,
+            access_mapping,  -- both resources must be active here
+            access_framebuf, -- both resources must be active here
+            destroy_framebuf,
+            access_mapping, -- internal back buffer must still be kept alive
+            destroy_mapping,
+        },
+    }
+
+    for _, sequence in ipairs(sequences) do
+        assert(mapping == nil)
+        assert(framebuf == nil)
+
+        for _, step in ipairs(sequence) do
+            step()
+        end
+
+        assert(mapping == nil)
+        assert(framebuf == nil)
+    end
+
+    ashet.resources.release(output)
 end

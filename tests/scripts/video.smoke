@@ -7,3 +7,4 @@ lua-call check_writes
 lua-call check_mappings
 lua-call check_present
 lua-call check_implicit_delete
+lua-call check_buffer_mapping_liveness
