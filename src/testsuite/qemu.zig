@@ -289,7 +289,7 @@ pub const Qemu = struct {
         };
         errdefer allocator.free(bytes);
 
-        return .{ .frame = .{ .rgb = try image.Rgb.from_ppm(bytes) }, .storage = bytes };
+        return .{ .frame = try image.from_ppm(bytes), .storage = bytes };
     }
 
     fn input(self: *Qemu, events: []const Input, deadline: i64) !void {

@@ -6,6 +6,7 @@ pub fn build(b: *std.Build) void {
     const target = b.standardTargetOptions(.{});
     const optimize = b.standardOptimizeOption(.{});
 
+    const libgif = b.dependency("libgif", .{}).module("libgif");
     const abi_dep = b.dependency("abi", .{});
     const agp_dep = b.dependency("agp", .{});
     const agp_swrast_dep = b.dependency("agp_swrast", .{});
@@ -27,6 +28,7 @@ pub fn build(b: *std.Build) void {
             .optimize = optimize,
             .root_source_file = b.path("src/agp-tester.zig"),
             .imports = &.{
+                .{ .name = "libgif", .module = libgif },
                 .{ .name = "agp", .module = agp_mod },
                 .{ .name = "agp-swrast", .module = agp_swrast_mod },
                 .{ .name = "abi", .module = abi_mod },

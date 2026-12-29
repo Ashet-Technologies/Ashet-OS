@@ -19,6 +19,7 @@ pub const VM = struct {
     client: ?rpc.Client = null,
     session: ?bindings.Session = null,
     host: ?*anyopaque = null,
+    script_dir: []const u8 = undefined,
     deadline_ms: i64 = undefined,
     timed_out: bool = false,
 
@@ -44,6 +45,7 @@ pub const VM = struct {
         const module_prefix = try std.fmt.allocPrint(host.allocator, "{s}{c}?.lua;{s}{c}?{c}init.lua;", .{ script_dir, sep, script_dir, sep, sep });
         defer host.allocator.free(module_prefix);
 
+        vm.script_dir = script_dir;
         vm.deadline_ms = deadline;
         client.deadline_ms = deadline;
         vm.session = .{ .client = client };
@@ -106,9 +108,10 @@ const Operation = enum {
     @"test.wait",
     @"test.wait_console",
     @"test.assert.console",
+    @"test.assert.screen.contains",
     @"test.barrier",
     @"test.keymap",
-    @"test.screenshot",
+    @"test.screen.capture",
     @"test.input.type",
     @"test.input.mouse.move",
     @"test.input.mouse.scroll",
@@ -149,10 +152,16 @@ fn Test_API(comptime Host: type) type {
             set(state, "wait_console", .@"test.wait_console");
             set(state, "barrier", .@"test.barrier");
             set(state, "keymap", .@"test.keymap");
-            set(state, "screenshot", .@"test.screenshot");
+
+            lua.lua_newtable(state);
+            set(state, "capture", .@"test.screen.capture");
+            lua.lua_setfield(state, test_table, "screen");
 
             lua.lua_newtable(state);
             set(state, "console", .@"test.assert.console");
+            lua.lua_newtable(state);
+            set(state, "contains", .@"test.assert.screen.contains");
+            lua.lua_setfield(state, -2, "screen");
             lua.lua_setfield(state, test_table, "assert");
 
             lua.lua_newtable(state);
@@ -236,9 +245,13 @@ fn Test_API(comptime Host: type) type {
                     try expect_arguments(count, 1);
                     try host.set_keymap(try value.read_string(state, 1));
                 },
-                .@"test.screenshot" => {
+                .@"test.screen.capture" => {
                     try expect_arguments(count, 1);
-                    try host.screenshot(try value.read_string(state, 1), deadline);
+                    try host.capture_screen(try value.read_string(state, 1), deadline);
+                },
+                .@"test.assert.screen.contains" => {
+                    try expect_arguments(count, 1);
+                    try host.assert_screen_contains(get_vm(state).script_dir, try value.read_string(state, 1), deadline);
                 },
                 .@"test.input.type" => {
                     if (count == 0)
@@ -318,7 +331,12 @@ fn raise(state: State, operation: Operation, err: anyerror) c_int {
         error.ConsoleTimeout, error.ConsoleAssertionFailed => std.fmt.bufPrint(&buffer, "{s}: {t} looking for \"{f}\"", .{
             @tagName(operation), err, std.zig.fmtString(value.read_string(state, 1) catch ""),
         }) catch @errorName(err),
-        else => std.fmt.bufPrint(&buffer, "{s}: {t}", .{ @tagName(operation), err }) catch unreachable,
+        else => switch (operation) {
+            .@"test.screen.capture", .@"test.assert.screen.contains" => std.fmt.bufPrint(&buffer, "{s}: {t} for \"{f}\"", .{
+                @tagName(operation), err, std.zig.fmtString(value.read_string(state, 1) catch ""),
+            }) catch @errorName(err),
+            else => std.fmt.bufPrint(&buffer, "{s}: {t}", .{ @tagName(operation), err }) catch unreachable,
+        },
     };
     value.push_string(state, message);
     lua.lua_concat(state, 2);

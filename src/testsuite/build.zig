@@ -4,6 +4,7 @@ pub fn build(b: *std.Build) void {
     const target = b.standardTargetOptions(.{});
     const optimize = b.standardOptimizeOption(.{});
 
+    const libgif = b.dependency("libgif", .{}).module("libgif");
     const args = b.dependency("args", .{}).module("args");
     const zqmp = b.dependency("zqmp", .{}).module("zqmp");
     const abi = b.dependency("ashet_abi", .{});
@@ -16,6 +17,7 @@ pub fn build(b: *std.Build) void {
     });
 
     const imports: []const std.Build.Module.Import = &.{
+        .{ .name = "libgif", .module = libgif },
         .{ .name = "zqmp", .module = zqmp },
         .{ .name = "ashet-abi", .module = ashet_abi },
         .{ .name = "machine-id", .module = machine_id },

@@ -31,4 +31,4 @@ test.keymap "de"
 test.input.type("Hello, World", ashet.KeyUsageCode.enter)
 
 test.wait "100ms"
-test.screenshot "desktop.abm"
+test.screen.capture "desktop.abm"

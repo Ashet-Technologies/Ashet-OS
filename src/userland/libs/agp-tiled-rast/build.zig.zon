@@ -4,6 +4,7 @@
     .fingerprint = 0xdf32e465a527926a,
     .paths = .{""},
     .dependencies = .{
+        .libgif = .{ .path = "../libgif" },
         .abi = .{
             .path = "../../../abi",
         },

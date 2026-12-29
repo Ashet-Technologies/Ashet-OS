@@ -1,0 +1,10 @@
+.{
+    .name = .libgif,
+    .version = "0.1.0",
+    .fingerprint = 0x968f8d10aee08f2e,
+    .minimum_zig_version = "0.17.1",
+    .dependencies = .{
+        .abi = .{ .path = "../../../abi" },
+    },
+    .paths = .{ "build.zig", "build.zig.zon", "src" },
+}

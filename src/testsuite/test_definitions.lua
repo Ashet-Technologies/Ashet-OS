@@ -2,6 +2,8 @@
 
 test = {}
 test.assert = {}
+test.assert.screen = {}
+test.screen = {}
 test.input = {}
 test.input.mouse = {}
 
@@ -24,9 +26,13 @@ function test.barrier() end
 ---@param name "de"|"pl"
 function test.keymap(name) end
 
----Saves an ABM bitmap at a relative path inside the run directory.
+---Saves an opaque .abm or .gif screenshot inside the run directory.
 ---@param path string
-function test.screenshot(path) end
+function test.screen.capture(path) end
+
+---Checks for an exact match anywhere on screen using an opaque .abm or .gif relative to the entry script.
+---@param path string
+function test.assert.screen.contains(path) end
 
 ---Types literal strings and taps physical keys in argument order.
 ---@param first string|Ashet.Value.KeyUsageCode

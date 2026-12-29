@@ -75,7 +75,18 @@ helpers. The runner leaves the process working directory as it was.
 | `test.input.mouse.scroll(1)`                     | Send one vertical step. Two arguments specify horizontal and vertical steps.           |
 | `test.keymap "de"`                               | Select the runner's text map for the guest layout. Supported maps are `de` and `pl`.   |
 | `test.input.type("foo", ashet.KeyUsageCode.tab)` | Type literal text and tap physical keys in argument order.                             |
-| `test.screenshot "foo.abm"`                      | Save an opaque ABM bitmap inside the run directory.                                    |
+| `test.screen.capture "foo.abm"`                  | Save an opaque ABM or GIF screenshot inside the run directory.                         |
+| `test.assert.screen.contains "example.gif"`      | Check the current screen for an exact image match at any position.                     |
+
+The file extension selects the capture format (`.abm` or `.gif`). Screen
+assertions read reference files relative to the entry script. They check one
+frame immediately. Use `test.wait` first if the guest needs time to draw.
+
+References can be opaque ABMs produced by the runner or single-image, opaque
+GIFs whose color tables contain only Ashet colors. Palette order and size can
+differ. Every pixel in the reference rectangle must match the corresponding
+Ashet color index. QEMU RGB captures use the same conversion to Ashet colors
+for both output formats and assertions.
 
 Positive wheel steps go right and down. `test.mouse` is an alias for
 `test.input.mouse`.

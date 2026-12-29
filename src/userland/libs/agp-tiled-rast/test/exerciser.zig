@@ -4,7 +4,7 @@ const agp = @import("agp");
 const agp_swrast = @import("agp-swrast");
 const agp_tiled_rast = @import("agp-tiled-rast");
 const abi = @import("ashet-abi");
-const gif = @import("gif.zig");
+const gif = @import("libgif");
 
 const Color = agp.Color;
 const Bitmap = agp.Bitmap;

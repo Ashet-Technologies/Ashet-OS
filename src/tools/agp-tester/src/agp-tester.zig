@@ -2,7 +2,7 @@ const std = @import("std");
 const agp = @import("agp");
 const agp_swrast = @import("agp-swrast");
 
-const gif = @import("gif.zig");
+const gif = @import("libgif");
 
 const ColorIndex = agp.Color;
 
@@ -22,6 +22,7 @@ pub fn main(init: std.process.Init) !void {
     );
 
     // try render_example_image(
+    //     init.io,
     //     arena.allocator(),
     //     "swrast.gif",
     //     "overdraw.pgm",
@@ -31,6 +32,7 @@ pub fn main(init: std.process.Init) !void {
 }
 
 fn render_example_image(
+    io: std.Io,
     allocator: std.mem.Allocator,
     path: []const u8,
     overdraw_path: ?[]const u8,
@@ -169,10 +171,12 @@ fn render_example_image(
     var cmd_preview: [width * height]agp.Color = undefined;
     @memset(&cmd_preview, .from_gray(32));
 
-    var gif_file = try std.fs.cwd().createFile(commands_path, .{});
-    defer gif_file.close();
+    const gif_file = try std.Io.Dir.cwd().createFile(io, commands_path, .{});
+    defer gif_file.close(io);
+    var gif_buffer: [8192]u8 = undefined;
+    var gif_writer = gif_file.writerStreaming(io, &gif_buffer);
 
-    var gif_img: gif.GIF_Encoder = try .start(gif_file.writer().any(), width, height, 3);
+    var gif_img: gif.GIF_Encoder = try .start(&gif_writer.interface, width, height, 3);
 
     // Render image:
     {
@@ -319,7 +323,7 @@ fn render_example_image(
     try gif_img.end();
 
     // Writeout image:
-    try gif.write_to_file_path(std.fs.cwd(), path, width, height, &pixel_buffer);
+    try gif.write_to_file_path(.cwd(), io, path, width, height, &pixel_buffer);
 
     // Writeout overdraw
     if (overdraw_path) |_overdraw_path| {

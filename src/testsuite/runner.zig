@@ -177,12 +177,24 @@ pub fn Runner(comptime Backend: type) type {
         }
 
         /// Saves a guest frame to a relative path in the run's artifact directory.
-        pub fn screenshot(self: *Self, path: []const u8, deadline: i64) !void {
+        pub fn capture_screen(self: *Self, path: []const u8, deadline: i64) !void {
             try image.validate_path(path);
+            const format = try image.Format.from_path(path);
             const capture = try self.backend.capture(self.allocator, deadline);
             defer capture.deinit(self.allocator);
 
-            try self.output.write(path, capture.frame);
+            try self.output.write(path, format, capture.frame);
+        }
+
+        /// Checks a single current frame for the complete reference image.
+        pub fn assert_screen_contains(self: *Self, script_dir: []const u8, path: []const u8, deadline: i64) !void {
+            const reference = try image.read_reference(self.allocator, self.output.io, script_dir, path);
+            defer reference.deinit(self.allocator);
+            const capture = try self.backend.capture(self.allocator, deadline);
+            defer capture.deinit(self.allocator);
+
+            if (!capture.frame.contains(reference.frame))
+                return error.ScreenAssertionFailed;
         }
 
         fn delay_until(self: *Self, end: i64, deadline: i64) !void {

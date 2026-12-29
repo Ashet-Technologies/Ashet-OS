@@ -216,11 +216,11 @@ pub const Hosted = struct {
             const ready = try self.screen.copy_frame(self.io, pixels);
             if (ready) {
                 return .{
-                    .frame = .{ .ashet = .{
+                    .frame = .{
                         .width = self.screen.size.width,
                         .height = self.screen.size.height,
                         .pixels = pixels,
-                    } },
+                    },
                     .storage = pixels,
                 };
             }

@@ -312,6 +312,8 @@ const Fake = struct {
     delta: input.Delta = .{ .x = 0, .y = 0 },
     wheel_delta: input.Delta = .{ .x = 0, .y = 0 },
     transitions: usize = 0,
+    captures: usize = 0,
+    screen: image.Ashet = .{ .width = 1, .height = 1, .pixels = &.{63} },
     key_changes: usize = 0,
     key_events: [64]KeyEvent = undefined,
 
@@ -371,9 +373,12 @@ const Fake = struct {
         self.key_changes += 1;
     }
 
-    pub fn capture(_: *Fake, allocator: std.mem.Allocator, _: i64) !image.Capture {
-        const bytes = try allocator.dupe(u8, &.{ 0xff, 0xff, 0xff });
-        return .{ .frame = .{ .rgb = .{ .width = 1, .height = 1, .pixels = bytes } }, .storage = bytes };
+    pub fn capture(self: *Fake, allocator: std.mem.Allocator, _: i64) !image.Capture {
+        self.captures += 1;
+        var frame = self.screen;
+        const bytes = try allocator.dupe(u8, frame.pixels);
+        frame.pixels = bytes;
+        return .{ .frame = frame, .storage = bytes };
     }
 };
 
@@ -411,7 +416,7 @@ test "Lua boot, actions, and independent console cursors work across short reads
         \\test.input.mouse.scroll(-2, -1)
         \\test.keymap "de"
         \\test.input.type("H", ashet.KeyUsageCode.enter)
-        \\test.screenshot "nested/result.abm"
+        \\test.screen.capture "nested/result.abm"
     ;
 
     var temp = testing.tmpDir(.{});
@@ -509,6 +514,8 @@ test "Lua syntax errors report the file and line before execution" {
 
 test "Lua rejects invalid input before sending any events for the call" {
     const cases = [_]struct { source: []const u8, detail: []const u8 }{
+        .{ .source = "test.screen.capture()", .detail = "InvalidArgumentCount" },
+        .{ .source = "test.assert.screen.contains('a.gif', 1)", .detail = "InvalidArgumentCount" },
         .{ .source = "test.input.type('before', 3)", .detail = "ExpectedEnumValue" },
         .{ .source = "test.input.type('before', ashet.FileSystemId.system)", .detail = "WrongEnumType" },
         .{ .source = "test.input.type('before', '🙂')", .detail = "UnrepresentableText" },
@@ -537,6 +544,7 @@ test "Lua rejects invalid input before sending any events for the call" {
         try testing.expect(std.mem.indexOf(u8, detail, "stack traceback:") != null);
         try testing.expectEqual(0, fake.key_changes);
         try testing.expectEqual(0, fake.transitions);
+        try testing.expectEqual(0, fake.captures);
         try testing.expectEqual(input.Delta{ .x = 0, .y = 0 }, fake.delta);
         try testing.expectEqual(input.Delta{ .x = 0, .y = 0 }, fake.wheel_delta);
     }
@@ -555,11 +563,97 @@ test "Lua screenshots reject traversal and runner paths" {
     var vm: lua.VM = .{};
     defer vm.deinit();
     try run_test_script(&vm,
-        \\for _, path in ipairs({ "../outside.abm", "/outside.abm", ".scratch/x.abm", "console.log" }) do
-        \\    local ok, err = pcall(test.screenshot, path)
+        \\for _, path in ipairs({ "../outside.gif", "/outside.abm", ".scratch/x.abm", "console.log" }) do
+        \\    local ok, err = pcall(test.screen.capture, path)
         \\    assert(not ok and err:find("InvalidScreenshotPath", 1, true))
         \\end
+        \\for _, path in ipairs({ "missing", "image.png" }) do
+        \\    local ok, err = pcall(test.screen.capture, path)
+        \\    assert(not ok and err:find("UnsupportedImageFormat", 1, true))
+        \\end
     , &host, temp.dir, ".");
+    try testing.expectEqual(0, fake.captures);
+}
+
+test "Lua captures and checks both formats relative to the correct directories" {
+    var temp = testing.tmpDir(.{});
+    defer temp.cleanup();
+    try temp.dir.createDir(testing.io, ".scratch", .default_dir);
+    const root = try temp.dir.realPathFileAlloc(testing.io, ".", testing.allocator);
+    defer testing.allocator.free(root);
+
+    var fake: Fake = .{ .screen = .{ .width = 2, .height = 2, .pixels = &.{ 0, 7, 63, 255 } } };
+    var host: runner.Runner(Fake) = .{
+        .backend = &fake,
+        .allocator = testing.allocator,
+        .output = .{ .io = testing.io, .dir = temp.dir },
+        .timeouts = .{},
+    };
+    {
+        var vm: lua.VM = .{};
+        defer vm.deinit();
+        try run_test_script(&vm,
+            \\assert(test.screenshot == nil)
+            \\test.screen.capture "references/pattern.abm"
+            \\test.screen.capture "references/pattern.gif"
+        , &host, temp.dir, ".");
+    }
+
+    const script_dir = try temp.dir.realPathFileAlloc(testing.io, "references", testing.allocator);
+    defer testing.allocator.free(script_dir);
+    for ([_][]const u8{ "references/pattern.abm", "references/pattern.gif" }) |path| {
+        const result = try image.read_reference(testing.allocator, testing.io, root, path);
+        defer result.deinit(testing.allocator);
+        try testing.expectEqualSlices(u8, fake.screen.pixels, result.frame.pixels);
+    }
+    try temp.dir.writeFile(testing.io, .{ .sub_path = "references/invalid.gif", .data = "bad header" });
+    try temp.dir.writeFile(testing.io, .{ .sub_path = "references/invalid.abm", .data = "bad header" });
+    fake.screen = .{ .width = 3, .height = 3, .pixels = &.{ 1, 2, 3, 4, 0, 7, 5, 63, 255 } };
+    {
+        var vm: lua.VM = .{};
+        defer vm.deinit();
+        try run_test_script(&vm,
+            \\test.assert.screen.contains "pattern.gif"
+            \\test.assert.screen.contains "pattern.abm"
+            \\local function check_error(path, reason)
+            \\    local ok, err = pcall(test.assert.screen.contains, path)
+            \\    assert(not ok and err:find(reason, 1, true) and err:find(path, 1, true))
+            \\end
+            \\check_error("missing.gif", "FileNotFound")
+            \\check_error("invalid.gif", "InvalidGif")
+            \\check_error("invalid.abm", "InvalidAbm")
+            \\check_error("pattern.png", "UnsupportedImageFormat")
+        , &host, temp.dir, script_dir);
+    }
+    try testing.expectEqual(4, fake.captures);
+
+    fake.screen.pixels = &.{ 1, 2, 3, 4, 0, 7, 5, 63, 254 };
+    var vm: lua.VM = .{};
+    defer vm.deinit();
+    try testing.expectError(error.LuaError, run_test_script(&vm,
+        \\test.assert.screen.contains "pattern.gif"
+    , &host, temp.dir, script_dir));
+    try testing.expect(std.mem.indexOf(u8, vm.error_detail().?, "test.assert.screen.contains: ScreenAssertionFailed for \"pattern.gif\"") != null);
+    try testing.expectEqual(5, fake.captures);
+}
+
+test "screen matches exact rectangles at every edge without wrapping or skipping overlaps" {
+    const frame: image.Ashet = .{ .width = 4, .height = 4, .pixels = &.{
+        0,  0,  0,  1,
+        2,  3,  4,  5,
+        6,  7,  8,  9,
+        10, 11, 12, 13,
+    } };
+    try testing.expect(frame.contains(frame));
+    try testing.expect(frame.contains(.{ .width = 1, .height = 1, .pixels = &.{13} }));
+    try testing.expect(frame.contains(.{ .width = 2, .height = 2, .pixels = &.{ 0, 0, 2, 3 } }));
+    try testing.expect(frame.contains(.{ .width = 2, .height = 2, .pixels = &.{ 0, 0, 3, 4 } }));
+    try testing.expect(frame.contains(.{ .width = 2, .height = 2, .pixels = &.{ 3, 4, 7, 8 } }));
+    try testing.expect(frame.contains(.{ .width = 2, .height = 2, .pixels = &.{ 8, 9, 12, 13 } }));
+    try testing.expect(!frame.contains(.{ .width = 2, .height = 1, .pixels = &.{ 5, 6 } }));
+    try testing.expect(!frame.contains(.{ .width = 2, .height = 2, .pixels = &.{ 8, 9, 12, 14 } }));
+    try testing.expect(!frame.contains(.{ .width = 5, .height = 1, .pixels = &.{ 0, 0, 0, 1, 2 } }));
+    try testing.expect(!frame.contains(.{ .width = 1, .height = 5, .pixels = &.{ 0, 2, 6, 10, 0 } }));
 }
 
 test "barrier, startup, console, and script deadlines give distinct failures" {
@@ -634,13 +728,15 @@ test "keymap inverses preserve guest layout and modifiers" {
 }
 
 test "PPM conversion preserves dimensions and whitespace-valued pixels" {
-    const rgb = try image.Rgb.from_ppm("P6\n# test\n2 1\n255\n\x20\x20\x20\xff\xff\xff");
+    var ppm = "P6\n# test\n2 1\n255\n\x20\x20\x20\xff\xff\xff".*;
+    const frame = try image.from_ppm(&ppm);
     var storage: [14]u8 = undefined;
     var out: std.Io.Writer = .fixed(&storage);
-    try rgb.write_abm(&out);
+    try frame.write_abm(&out);
 
     try testing.expectEqualSlices(u8, &.{ 0x74, 0x8b, 0x19, 0x48, 2, 0, 1, 0, 0, 0, 0, 0, 8, 63 }, out.buffered());
-    try testing.expectError(error.InvalidPpm, image.Rgb.from_ppm("P6\n1 1\n255\n\x00"));
+    var truncated = "P6\n1 1\n255\n\x00".*;
+    try testing.expectError(error.InvalidPpm, image.from_ppm(&truncated));
 }
 
 test "hosted frame preserves exact palette bytes in ABM" {
