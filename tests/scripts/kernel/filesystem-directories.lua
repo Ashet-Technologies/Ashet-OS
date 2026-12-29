@@ -1,5 +1,9 @@
 -- This file was generated with AI
 
+test.wait "remote-rpc listening on COM2"
+
+local assert_syscall_error = require("support.assert-syscall-error")
+
 local fs = ashet.fs
 
 local function collect_entries(directory)
@@ -17,7 +21,7 @@ local function collect_entries(directory)
     end
 end
 
-function check_directory_iteration()
+local function check_directory_iteration()
     local system = fs.OpenDrive(ashet.FileSystemId.system, "system")
     assert_syscall_error("fs.OpenDir", "InvalidPath", fs.OpenDir, system, "/fonts")
     assert_syscall_error("fs.OpenDir", "FileNotFound", fs.OpenDir, system, "missing-test-directory")
@@ -44,3 +48,5 @@ function check_directory_iteration()
     assert_syscall_error("fs.CloseDir", "InvalidHandle", fs.CloseDir, fonts)
     fs.CloseDir(system)
 end
+
+check_directory_iteration()

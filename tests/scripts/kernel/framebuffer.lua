@@ -1,6 +1,10 @@
 -- This file was generated with AI
 
-function check_memory_framebuffer()
+test.wait "remote-rpc listening on COM2"
+
+local assert_syscall_error = require("support.assert-syscall-error")
+
+local function check_memory_framebuffer()
     local draw = ashet.draw
     local width, height = 13, 5
     local framebuffer = draw.create_memory_framebuffer { width = width, height = height }
@@ -24,3 +28,5 @@ function check_memory_framebuffer()
     ashet.resources.release(framebuffer)
     assert_syscall_error("draw.get_framebuffer_memory", "InvalidHandle", draw.get_framebuffer_memory, framebuffer)
 end
+
+check_memory_framebuffer()

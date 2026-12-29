@@ -40,8 +40,13 @@ pub fn main(init: std.process.Init) !void {
     try render_rpc(&rpc_writer.interface, entries);
     try rpc_writer.interface.flush();
 
+    var test_file = try output.createFileAtomic(init.io, "test.lua", .{ .replace = true });
+    defer test_file.deinit(init.io);
+    try test_file.file.writeStreamingAll(init.io, @embedFile("test_definitions.lua"));
+
     try ashet_file.replace(init.io);
     try rpc_file.replace(init.io);
+    try test_file.replace(init.io);
 }
 
 const Buffer_Argument = struct {

@@ -24,7 +24,7 @@ local function fails_with(operation, expected, action, ...)
     )
 end
 
-function check_outputs()
+local function check_outputs()
     assert(video.enumerate(nil) == 1, "expected one video output")
     local ids = rpc.Buffer(video.VideoOutputID, 1)
     ids[1] = invalid_id
@@ -50,7 +50,7 @@ function check_outputs()
     fails_with("query_output", "InvalidId", video.query_output, invalid_id)
 end
 
-function check_enumeration_bounds()
+local function check_enumeration_bounds()
     local id_size = rpc.sizeOf(video.VideoOutputID)
     local sentinel = string.pack("<I2", invalid_id.value)
     local storage = rpc.alloc(id_size, rpc.alignOf(video.VideoOutputID))
@@ -66,7 +66,7 @@ function check_enumeration_bounds()
     rpc.free(ids)
 end
 
-function check_acquisition()
+local function check_acquisition()
     fails_with("acquire", "InvalidId", video.acquire, invalid_id)
     released_output = video.acquire(primary)
     fails_with("acquire", "OutputInUse", video.acquire, primary)
@@ -79,13 +79,13 @@ function check_acquisition()
         "get_resolution disagrees with query_output")
 end
 
-function check_vblank()
+local function check_vblank()
     fails_with("WaitForVBlank", "InvalidHandle", video.WaitForVBlank, released_output)
     video.WaitForVBlank(output)
     video.WaitForVBlank(output)
 end
 
-function check_writes()
+local function check_writes()
     local destination = ashet.Rectangle { x = 1, y = 1, width = 2, height = 2 }
     local pixels = rpc.Buffer(ashet.Color, 5)
     local red = ashet.Color { hue = 0, value = 7, saturation = 3 }
@@ -107,7 +107,7 @@ function check_writes()
     rpc.free(pixels)
 end
 
-function check_mappings()
+local function check_mappings()
     fails_with("create_buffer_mapping", "InvalidHandle", video.create_buffer_mapping, released_output,
         BufferKind.back_buffer)
     back_buffer = video.create_buffer_mapping(output, BufferKind.back_buffer)
@@ -135,11 +135,11 @@ function check_mappings()
     end
 end
 
-function check_present()
+local function check_present()
     video.Present(back_buffer, PresentMode.immediate)
 end
 
-function check_implicit_delete()
+local function check_implicit_delete()
     ashet.process.debug.write_log(ashet.LogLevel.err, "before release")
     ashet.resources.release(output)
     ashet.process.debug.write_log(ashet.LogLevel.err, "after release")
@@ -147,7 +147,7 @@ function check_implicit_delete()
     fails_with("Present", "InvalidHandle", video.Present, back_buffer, PresentMode.immediate)
 end
 
-function check_buffer_mapping_liveness()
+local function check_buffer_mapping_liveness()
     local output = video.acquire(primary)
     local expected_size = video.query_output(primary).current_resolution
 
@@ -229,3 +229,13 @@ function check_buffer_mapping_liveness()
 
     ashet.resources.release(output)
 end
+
+check_outputs()
+check_enumeration_bounds()
+check_acquisition()
+check_vblank()
+check_writes()
+check_mappings()
+check_present()
+check_implicit_delete()
+check_buffer_mapping_liveness()

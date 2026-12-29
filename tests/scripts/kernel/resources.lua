@@ -1,6 +1,10 @@
 -- This file was generated with AI
 
-function check_resource_lifetime()
+test.wait "remote-rpc listening on COM2"
+
+local assert_syscall_error = require("support.assert-syscall-error")
+
+local function check_resource_lifetime()
     local resources = ashet.resources
     local kinds = ashet.SystemResource.Type
     local memory = ashet.shm.create(4)
@@ -17,3 +21,5 @@ function check_resource_lifetime()
     resources.destroy(framebuffer)
     assert_syscall_error("resources.get_type", "InvalidHandle", resources.get_type, framebuffer)
 end
+
+check_resource_lifetime()

@@ -1,6 +1,10 @@
 -- This file was generated with AI
 
-function check_file_reads()
+test.wait "remote-rpc listening on COM2"
+
+local assert_syscall_error = require("support.assert-syscall-error")
+
+local function check_file_reads()
     local fs = ashet.fs
     local directory = fs.OpenDrive(ashet.FileSystemId.system, "system/fonts")
     local access = ashet.FileAccess.read_only
@@ -34,3 +38,5 @@ function check_file_reads()
     rpc.free(tail)
     fs.CloseDir(directory)
 end
+
+check_file_reads()

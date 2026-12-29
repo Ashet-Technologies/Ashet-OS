@@ -1,6 +1,8 @@
 -- This file was generated with AI
 
-function check_shared_memory()
+test.wait "remote-rpc listening on COM2"
+
+local function check_shared_memory()
     local first = ashet.shm.create(33)
     local second = ashet.shm.create(80)
     assert(ashet.shm.get_length(first) == 33, "first shared memory length differs from its requested size")
@@ -21,3 +23,5 @@ function check_shared_memory()
         "releasing the first shared buffer changed the second")
     ashet.resources.release(second)
 end
+
+check_shared_memory()

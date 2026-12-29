@@ -1,6 +1,10 @@
 -- This file was generated with AI
 
-function check_udp_receive_queue()
+test.wait "remote-rpc listening on COM2"
+
+local assert_syscall_error = require("support.assert-syscall-error")
+
+local function check_udp_receive_queue()
     local udp = ashet.network.udp
     local socket = udp.create_socket()
     local first = rpc.Buffer(rpc.u8, 32)
@@ -18,3 +22,5 @@ function check_udp_receive_queue()
     rpc.free(first)
     ashet.resources.release(socket)
 end
+
+check_udp_receive_queue()

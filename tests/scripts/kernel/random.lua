@@ -1,6 +1,8 @@
 -- This file was generated with AI
 
-function check_random_buffer()
+test.wait "remote-rpc listening on COM2"
+
+local function check_random_buffer()
     local random = ashet.random.get_soft_random
     local guard = 8
     local length = 256
@@ -28,3 +30,5 @@ function check_random_buffer()
         "two random requests produced the same payload")
     rpc.free(buffer)
 end
+
+check_random_buffer()

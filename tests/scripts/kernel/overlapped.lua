@@ -1,6 +1,8 @@
 -- This file was generated with AI
 
-function check_overlapped_cancellation()
+test.wait "remote-rpc listening on COM2"
+
+local function check_overlapped_cancellation()
     local clock = ashet.clock
     local now = clock.monotonic().value
     local ns_per_ms = 1000 * 1000
@@ -18,3 +20,5 @@ function check_overlapped_cancellation()
     later.await()
     assert(clock.monotonic().value >= now + 1000 * ns_per_ms, "later timer completed too soon")
 end
+
+check_overlapped_cancellation()

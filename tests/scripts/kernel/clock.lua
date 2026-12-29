@@ -1,8 +1,10 @@
 -- This file was generated with AI
 
+test.wait "remote-rpc listening on COM2"
+
 local clock = ashet.clock
 
-function check_monotonic_clock()
+local function check_monotonic_clock()
     local previous = clock.monotonic().value
     for _ = 1, 4 do
         local now = clock.monotonic().value
@@ -17,3 +19,5 @@ function check_monotonic_clock()
     clock.Timer(ashet.Absolute.system_start)
     assert(clock.monotonic().value >= deadline.value, "clock moved backwards after an expired timer")
 end
+
+check_monotonic_clock()

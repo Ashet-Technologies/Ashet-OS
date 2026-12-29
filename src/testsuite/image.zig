@@ -161,3 +161,27 @@ fn word(bytes: []const u8, index: *usize) ![]const u8 {
 
     return bytes[start..index.*];
 }
+
+/// Validates a screenshot path relative to the run's artifact directory.
+pub fn validate_path(path: []const u8) !void {
+    // Output paths are relative to the run directory and share it with the
+    // runner's logs and scratch files.
+    if (path.len == 0 or std.mem.indexOfAny(u8, path, ":\\\x00") != null) {
+        return error.InvalidScreenshotPath;
+    }
+
+    var parts = std.mem.splitScalar(u8, path, '/');
+    const first = parts.first();
+    if (std.mem.eql(u8, first, "console.log") or std.mem.eql(u8, first, "qemu.log") or std.mem.eql(u8, first, ".scratch")) {
+        return error.InvalidScreenshotPath;
+    }
+
+    if (first.len == 0 or std.mem.eql(u8, first, ".") or std.mem.eql(u8, first, "..")) {
+        return error.InvalidScreenshotPath;
+    }
+    while (parts.next()) |part| {
+        if (part.len == 0 or std.mem.eql(u8, part, ".") or std.mem.eql(u8, part, "..")) {
+            return error.InvalidScreenshotPath;
+        }
+    }
+}

@@ -2,7 +2,7 @@ const std = @import("std");
 const abi = @import("ashet-abi");
 const hosted = @import("hosted.zig");
 const config = @import("config.zig");
-const dsl = @import("dsl.zig");
+const input = @import("input.zig");
 const duration = @import("duration.zig");
 const runner = @import("runner.zig");
 const maps = @import("keymaps");
@@ -60,7 +60,6 @@ test "QEMU profile preserves argument order and symbol paths" {
     const profile = try parser.parse();
     try testing.expectEqual(config.Target.@"x86-pc-generic", profile.target);
     try testing.expectEqual(abi.Platform.x86, profile.target.get_platform());
-    try testing.expect(profile.has_rpc);
     const args = try profile.argv(allocator, "/syslog", "/qmp", "/rpc");
 
     const expected = [_][]const u8{
@@ -80,9 +79,6 @@ test "QEMU profile preserves argument order and symbol paths" {
     for (expected, args) |argument, actual| {
         try testing.expectEqualStrings(argument, actual);
     }
-    var without_rpc = expected;
-    without_rpc[4] = "null";
-    try testing.expectEqualDeep(&without_rpc, try profile.argv(allocator, "/syslog", "/qmp", null));
 
     try testing.expectEqual(2, profile.symbols.count());
     try testing.expectEqualStrings("debug/init # test.elf", profile.symbols.get("init.ashex").?);
@@ -102,7 +98,7 @@ test "QEMU coverage paths form one argument with QEMU comma escaping" {
         .symbols = .empty,
     };
     const coverage = try profile.with_coverage(allocator, "/one, two/plugin.so", "/kernel=x.elf", "/run/lcov.info", "/source");
-    const args = try coverage.argv(allocator, "/syslog", "/qmp", null);
+    const args = try coverage.argv(allocator, "/syslog", "/qmp", "/rpc");
     try testing.expectEqualDeep(&[_][]const u8{
         "qemu-system-riscv32",
         "-snapshot",
@@ -111,7 +107,7 @@ test "QEMU coverage paths form one argument with QEMU comma escaping" {
     }, args);
 }
 
-test "QEMU profile defines the named RPC chardev with or without a Lua client" {
+test "QEMU profile connects the named RPC chardev" {
     const source =
         \\[system]
         \\driver=qemu
@@ -130,22 +126,19 @@ test "QEMU profile defines the named RPC chardev with or without a Lua client" {
     const allocator = arena.allocator();
     var parser: config.Parser = .{ .allocator = allocator, .source = source };
     const profile = try parser.parse();
-    try testing.expect(profile.has_rpc);
 
     const enabled = try profile.argv(allocator, "/syslog", "/qmp", "/rpc");
-    const disabled = try profile.argv(allocator, "/syslog", "/qmp", null);
     try testing.expectEqualStrings("-chardev", enabled[3]);
     try testing.expectEqualStrings("socket,id=rpc_dev,path=/rpc,server=off", enabled[4]);
-    try testing.expectEqualStrings("null,id=rpc_dev", disabled[4]);
     try testing.expectEqualStrings("virtserialport,chardev=rpc_dev", enabled[6]);
-    try testing.expectEqualStrings(enabled[6], disabled[6]);
 }
 
-test "QEMU profile requires syslog and QMP and rejects duplicate placeholders" {
+test "QEMU profile requires syslog, QMP, and RPC and rejects duplicate placeholders" {
     const base = "[system]\ndriver=qemu\ntarget=rv32-qemu-virt\n[qemu]\nexe=qemu\n";
     const cases = [_]struct { source: []const u8, err: anyerror, line: usize }{
         .{ .source = base ++ "arg=-qmp $QMP\n", .err = error.MissingSyslog, .line = 6 },
         .{ .source = base ++ "arg=-serial $SYSLOG\n", .err = error.MissingQmp, .line = 6 },
+        .{ .source = base ++ "arg=$SYSLOG $QMP\n", .err = error.MissingRpc, .line = 6 },
         .{ .source = base ++ "arg=$SYSLOG\narg=$SYSLOG\n", .err = error.DuplicateSyslog, .line = 7 },
         .{ .source = base ++ "arg=$QMP $QMP\n", .err = error.DuplicateQmp, .line = 6 },
         .{ .source = base ++ "arg=$RPC $RPC\n", .err = error.DuplicateRpc, .line = 6 },
@@ -169,7 +162,7 @@ test "QEMU profile requires syslog and QMP and rejects duplicate placeholders" {
 
 test "profiles require one valid Ashet OS target identifier" {
     const system = "[system]\ndriver=qemu\n";
-    const backend = "[qemu]\nexe=qemu\narg=$SYSLOG $QMP\n";
+    const backend = "[qemu]\nexe=qemu\narg=$SYSLOG $QMP $RPC\n";
     const cases = [_]struct { target: []const u8, err: anyerror }{
         .{ .target = "", .err = error.MissingTarget },
         .{ .target = "target=x86\n", .err = error.InvalidTarget },
@@ -183,21 +176,6 @@ test "profiles require one valid Ashet OS target identifier" {
         var parser: config.Parser = .{ .allocator = arena.allocator(), .source = try std.mem.concat(arena.allocator(), u8, &.{ system, case.target, backend }) };
         try testing.expectError(case.err, parser.parse());
     }
-}
-
-test "Lua sees the configured target and its platform without a guest connection" {
-    var temp = testing.tmpDir(.{});
-    defer temp.cleanup();
-    try temp.dir.writeFile(testing.io, .{
-        .sub_path = "metadata.lua",
-        .data = "assert(rpc.target == 'arm-qemu-virt' and rpc.platform == 'arm')\n",
-    });
-    const path = try temp.dir.realPathFileAlloc(testing.io, "metadata.lua", testing.allocator);
-    defer testing.allocator.free(path);
-
-    var vm: lua.VM = .{ .target = .@"arm-qemu-virt" };
-    defer vm.deinit();
-    try vm.execute(testing.io, testing.allocator, ".", .{ .lua_load = path }, std.math.maxInt(i64));
 }
 
 test "hosted profile appends the native transport arguments in order" {
@@ -223,13 +201,15 @@ test "hosted profile appends the native transport arguments in order" {
     try testing.expectEqual(null, profile.driver.hosted.launch_mode(.windows));
     const mode = profile.driver.hosted.launch_mode(.linux).?;
     try testing.expectEqual(config.Hosted.LaunchMode.native_linux, mode);
-    const args = try profile.hosted_argv(allocator, mode, .{ .ip4 = .loopback(53001) }, .{ .ip4 = .loopback(53002) }, null);
+    const args = try profile.hosted_argv(allocator, mode, .{ .ip4 = .loopback(53001) }, .{ .ip4 = .loopback(53002) }, 53003);
     const expected = [_][]const u8{
         "./hosted kernel",
         "--no-color",
         "drive;disk image;ro",
         "input;tcp;127.0.0.1;53001",
         "video;tcp;640;400;127.0.0.1;53002",
+        "serial;dummy",
+        "serial;tcp;127.0.0.1;53003",
     };
 
     try testing.expectEqual(expected.len, args.len);
@@ -238,12 +218,8 @@ test "hosted profile appends the native transport arguments in order" {
     }
     try testing.expectEqualStrings("kernel.elf", profile.symbols.get("kernel").?);
 
-    const rpc_args = try profile.hosted_argv(allocator, mode, .{ .ip4 = .loopback(53001) }, .{ .ip4 = .loopback(53002) }, 53003);
-    try testing.expectEqualDeep(&expected, rpc_args[0..expected.len]);
-    try testing.expectEqualDeep(&[_][]const u8{ "serial;dummy", "serial;tcp;127.0.0.1;53003" }, rpc_args[expected.len..]);
-
-    const ipv6_args = try profile.hosted_argv(allocator, mode, .{ .ip6 = .loopback(53001) }, .{ .ip6 = .loopback(53002) }, null);
-    try testing.expectEqualDeep(&[_][]const u8{ "input;tcp;::1;53001", "video;tcp;640;400;::1;53002" }, ipv6_args[expected.len - 2 ..]);
+    const ipv6_args = try profile.hosted_argv(allocator, mode, .{ .ip6 = .loopback(53001) }, .{ .ip6 = .loopback(53002) }, 53003);
+    try testing.expectEqualDeep(&[_][]const u8{ "input;tcp;::1;53001", "video;tcp;640;400;::1;53002" }, ipv6_args[3..5]);
 }
 
 test "Windows hosted profile uses Wine on Linux and launches directly on Windows" {
@@ -276,10 +252,12 @@ test "Windows hosted profile uses Wine on Linux and launches directly on Windows
         "drive;disk image;ro",
         "input;tcp;127.0.0.1;53001",
         "video;tcp;640;400;127.0.0.1;53002",
+        "serial;dummy",
+        "serial;tcp;127.0.0.1;53003",
     };
     const wine_args = [_][]const u8{"wine"} ++ native_args;
-    try testing.expectEqualDeep(&native_args, try profile.hosted_argv(allocator, windows_mode, .{ .ip4 = .loopback(53001) }, .{ .ip4 = .loopback(53002) }, null));
-    try testing.expectEqualDeep(&wine_args, try profile.hosted_argv(allocator, linux_mode, .{ .ip4 = .loopback(53001) }, .{ .ip4 = .loopback(53002) }, null));
+    try testing.expectEqualDeep(&native_args, try profile.hosted_argv(allocator, windows_mode, .{ .ip4 = .loopback(53001) }, .{ .ip4 = .loopback(53002) }, 53003));
+    try testing.expectEqualDeep(&wine_args, try profile.hosted_argv(allocator, linux_mode, .{ .ip4 = .loopback(53001) }, .{ .ip4 = .loopback(53002) }, 53003));
 }
 
 test "hosted profile checks dimensions and rejects QEMU placeholders" {
@@ -316,86 +294,6 @@ test "hosted input protocol encodes Ashet codes and both signed scroll axes" {
     try testing.expectEqual([8]u8{ 4, 0, 0xff, 0xff, 1, 0, 0, 0 }, hosted.input_record(.scroll, false, -1, 1));
 }
 
-test "DSL parses nested loops, aliases, strings, and both scroll forms" {
-    const source =
-        \\wait 5s # idle
-        \\repeat 2 {
-        \\  repeat 1 { mouse lmb up }
-        \\  mouse move 10 -50 250ms
-        \\}
-        \\mouse scroll 50
-        \\mouse scroll 50 25
-        \\type "Hello, \"World\" #1" enter
-        \\screenshot "nested/my photo.abm"
-        \\repeat 2 {
-        \\  lua-load "./fixture file.lua"
-        \\  lua-call check "" 42 "hello world"
-        \\}
-    ;
-
-    var arena = std.heap.ArenaAllocator.init(testing.allocator);
-    defer arena.deinit();
-
-    var parser: dsl.Parser = .{ .allocator = arena.allocator(), .source = source };
-    const script = try parser.parse();
-
-    try testing.expectEqual(7, script.len);
-    try testing.expectEqual(duration.Duration.from_milliseconds(5000), script[0].action.delay);
-
-    const outer = script[1].action.repeat.body;
-    const inner = outer[0].action.repeat.body;
-    try testing.expectEqual(.left, inner[0].action.button.button);
-    try testing.expectEqual(-50, outer[1].action.move.delta.y);
-    try testing.expectEqual(duration.Duration.from_milliseconds(250), outer[1].action.move.duration);
-
-    try testing.expectEqual(dsl.Delta{ .x = 0, .y = 50 }, script[2].action.scroll);
-    try testing.expectEqual(dsl.Delta{ .x = 50, .y = 25 }, script[3].action.scroll);
-
-    const inputs = script[4].action.type_text;
-    try testing.expectEqual(2, inputs.len);
-    try testing.expectEqualStrings("Hello, \"World\" #1", inputs[0].text);
-    try testing.expectEqualStrings("enter", inputs[1].key);
-    try testing.expectEqualStrings("nested/my photo.abm", script[5].action.screenshot);
-    const lua_block = script[6].action.repeat.body;
-    try testing.expect(dsl.uses_lua(script));
-    try testing.expect(!dsl.uses_lua(script[0..6]));
-    try testing.expectEqualStrings("./fixture file.lua", lua_block[0].action.lua_load);
-    const call = lua_block[1].action.lua_call;
-    try testing.expectEqualStrings("check", call.name);
-    try testing.expectEqualDeep(&[_][]const u8{ "", "42", "hello world" }, call.args);
-}
-
-test "syntax errors identify the script location" {
-    var arena = std.heap.ArenaAllocator.init(testing.allocator);
-    defer arena.deinit();
-
-    var parser: dsl.Parser = .{ .allocator = arena.allocator(), .source = "wait 5s\nscreenshot ../outside.abm\n" };
-    try testing.expectError(error.InvalidScreenshotPath, parser.parse());
-    try testing.expectEqual(dsl.Location{ .line = 2, .column = 12 }, parser.error_location);
-}
-
-test "DSL rejects extra arguments at the first unexpected token" {
-    const cases = [_]struct { source: []const u8, column: usize }{
-        .{ .source = "wait 10s \"foo\"\n", .column = 10 },
-        .{ .source = "wait \"ready\" extra", .column = 14 },
-        .{ .source = "barrier extra # comment\n", .column = 9 },
-        .{ .source = "screenshot foo.abm extra\n", .column = 20 },
-        .{ .source = "mouse scroll 1 2 3\n", .column = 18 },
-        .{ .source = "repeat 1 { wait 10s \"foo\" }", .column = 21 },
-        .{ .source = "repeat 1 { barrier } extra", .column = 22 },
-    };
-
-    var arena = std.heap.ArenaAllocator.init(testing.allocator);
-    defer arena.deinit();
-
-    for (cases) |case| {
-        var parser: dsl.Parser = .{ .allocator = arena.allocator(), .source = case.source };
-
-        try testing.expectError(error.ExpectedEndOfStatement, parser.parse());
-        try testing.expectEqual(dsl.Location{ .line = 1, .column = case.column }, parser.error_location);
-    }
-}
-
 // Model time and console output without launching a guest.
 const Fake = struct {
     pub const health_interval_ms = 250;
@@ -406,18 +304,22 @@ const Fake = struct {
     };
 
     ms: i64 = 0,
+    real_clock: bool = false,
     console: []const u8 = "boot\nmain: start application successfully loaded!\ntick",
-    later: []const u8 = "\ntick\nfresh",
+    later: []const u8 = "\ntick\nfresh\n100ms",
     later_ms: i64 = 20,
 
-    delta: dsl.Delta = .{ .x = 0, .y = 0 },
-    wheel_delta: dsl.Delta = .{ .x = 0, .y = 0 },
+    delta: input.Delta = .{ .x = 0, .y = 0 },
+    wheel_delta: input.Delta = .{ .x = 0, .y = 0 },
     transitions: usize = 0,
     key_changes: usize = 0,
     key_events: [64]KeyEvent = undefined,
 
     pub fn now(self: *Fake) i64 {
-        return self.ms;
+        return if (self.real_clock)
+            std.Io.Clock.awake.now(testing.io).toMilliseconds()
+        else
+            self.ms;
     }
 
     pub fn sleep(self: *Fake, ms: i64) !void {
@@ -447,18 +349,18 @@ const Fake = struct {
 
     pub fn check(_: *Fake, _: i64) !void {}
 
-    pub fn motion(self: *Fake, delta: dsl.Delta, _: i64) !void {
+    pub fn motion(self: *Fake, delta: input.Delta, _: i64) !void {
         try testing.expect(@abs(delta.x) <= 127 and @abs(delta.y) <= 127);
         self.delta.x += delta.x;
         self.delta.y += delta.y;
     }
 
-    pub fn wheel(self: *Fake, delta: dsl.Delta, _: i64) !void {
+    pub fn wheel(self: *Fake, delta: input.Delta, _: i64) !void {
         self.wheel_delta.x += delta.x;
         self.wheel_delta.y += delta.y;
     }
 
-    pub fn button(self: *Fake, _: dsl.Button, _: bool, _: i64) !void {
+    pub fn button(self: *Fake, _: input.Button, _: bool, _: i64) !void {
         self.transitions += 1;
     }
 
@@ -475,76 +377,90 @@ const Fake = struct {
     }
 };
 
-test "boot, actions, and independent console cursors work across short reads" {
+fn run_test_script(vm: *lua.VM, program: []const u8, host: *runner.Runner(Fake), dir: std.Io.Dir, script_dir: []const u8) !void {
+    try vm.compile(testing.allocator, "fixture.lua", program);
+    try host.wait_for_boot(host.now() + 40);
+
+    // These scripts use the ABI types without performing I/O through RPC.
+    vm.client = .{
+        .io = testing.io,
+        .allocator = testing.allocator,
+        .connection = .{ .device = try dir.createFile(testing.io, "serial", .{ .read = true }) },
+    };
+    const deadline = host.now() + host.timeouts.script.milliseconds();
+    try vm.execute(host, .@"arm-qemu-virt", script_dir, deadline);
+    try host.check_script(deadline);
+}
+
+test "Lua boot, actions, and independent console cursors work across short reads" {
     const source =
-        \\wait "loaded!"
-        \\wait "tick"
-        \\assert console "main: start application"
-        \\barrier
-        \\wait "tick"
-        \\assert console "fresh"
-        \\repeat 2 {
-        \\  mouse move 150 -31 32ms
-        \\  mouse left down
-        \\  mouse lmb up
-        \\}
-        \\mouse scroll -2 1
-        \\type "H" enter
-        \\screenshot result.abm
+        \\assert(rpc.target == "arm-qemu-virt" and rpc.platform == "arm")
+        \\test.wait "loaded!"
+        \\test.wait "tick"
+        \\test.assert.console "main: start application"
+        \\test.barrier()
+        \\test.wait "tick"
+        \\test.assert.console "fresh"
+        \\test.wait_console "100ms"
+        \\for _ = 1, 2 do
+        \\    test.input.mouse.move(150, -31, "32ms")
+        \\    test.input.mouse.left("down")
+        \\    test.input.mouse.lmb("up")
+        \\end
+        \\test.mouse.scroll(2)
+        \\test.input.mouse.scroll(-2, -1)
+        \\test.keymap "de"
+        \\test.input.type("H", ashet.KeyUsageCode.enter)
+        \\test.screenshot "nested/result.abm"
     ;
-
-    var arena = std.heap.ArenaAllocator.init(testing.allocator);
-    defer arena.deinit();
-
-    var parser: dsl.Parser = .{ .allocator = arena.allocator(), .source = source };
-    const script = try parser.parse();
 
     var temp = testing.tmpDir(.{});
     defer temp.cleanup();
     try temp.dir.createDir(testing.io, ".scratch", .default_dir);
 
     var fake: Fake = .{};
-    var machine: runner.Runner(Fake) = .{
+    var host: runner.Runner(Fake) = .{
         .backend = &fake,
         .allocator = testing.allocator,
         .output = .{ .io = testing.io, .dir = temp.dir },
         .timeouts = .{},
     };
-    try machine.run(script, 100);
+    var vm: lua.VM = .{};
+    defer vm.deinit();
+    try run_test_script(&vm, source, &host, temp.dir, ".");
 
     try testing.expect(fake.ms >= 20 + 64);
-    try testing.expectEqual(dsl.Delta{ .x = 300, .y = -62 }, fake.delta);
-    try testing.expectEqual(dsl.Delta{ .x = -2, .y = 1 }, fake.wheel_delta);
+    try testing.expectEqual(input.Delta{ .x = 300, .y = -62 }, fake.delta);
+    try testing.expectEqual(input.Delta{ .x = -2, .y = 1 }, fake.wheel_delta);
     try testing.expectEqual(4, fake.transitions);
     try testing.expectEqual(6, fake.key_changes);
     try testing.expectEqual(abi.KeyUsageCode.enter, fake.key_events[5].usage);
 
-    const screenshot = try temp.dir.readFileAlloc(testing.io, "result.abm", testing.allocator, .limited(32));
+    const screenshot = try temp.dir.readFileAlloc(testing.io, "nested/result.abm", testing.allocator, .limited(32));
     defer testing.allocator.free(screenshot);
     try testing.expectEqualSlices(u8, &.{ 0x74, 0x8b, 0x19, 0x48, 1, 0, 1, 0, 0, 0, 0, 0, 63 }, screenshot);
 }
 
-test "type sends interleaved text and named keys in script order" {
+test "Lua types interleaved literal text and ABI keys in script order" {
     const source =
-        \\type F3, "foo", tab, tab, enter, "hello", tab
-        \\type f4 tab
-        \\type "a","b"
+        \\local keys = ashet.KeyUsageCode
+        \\test.input.type(keys.f3, "foo", keys.tab, keys.tab, keys.enter, "hello", keys.tab)
+        \\test.input.type(keys.f4, keys.tab)
+        \\test.input.type("a", "b")
     ;
 
-    var arena = std.heap.ArenaAllocator.init(testing.allocator);
-    defer arena.deinit();
-
-    var parser: dsl.Parser = .{ .allocator = arena.allocator(), .source = source };
-    const script = try parser.parse();
-
+    var temp = testing.tmpDir(.{});
+    defer temp.cleanup();
     var fake: Fake = .{};
-    var machine: runner.Runner(Fake) = .{
+    var host: runner.Runner(Fake) = .{
         .backend = &fake,
         .allocator = testing.allocator,
-        .output = .{ .io = testing.io, .dir = std.Io.Dir.cwd() },
+        .output = .{ .io = testing.io, .dir = temp.dir },
         .timeouts = .{},
     };
-    try machine.run(script, 100);
+    var vm: lua.VM = .{};
+    defer vm.deinit();
+    try run_test_script(&vm, source, &host, temp.dir, ".");
 
     const expected = [_]abi.KeyUsageCode{
         .f3, .f, .o, .o, .tab, .tab, .enter, .h, .e, .l, .l, .o, .tab, .f4, .tab, .a, .b,
@@ -562,60 +478,141 @@ test "type sends interleaved text and named keys in script order" {
     }
 }
 
-test "type rejects key aliases before sending any events for the statement" {
-    var arena = std.heap.ArenaAllocator.init(testing.allocator);
-    defer arena.deinit();
+test "Lua resolves modules from the main script directory" {
+    var temp = testing.tmpDir(.{});
+    defer temp.cleanup();
+    try temp.dir.writeFile(testing.io, .{
+        .sub_path = "fixture_helper.lua",
+        .data = "return { check = function() test.assert.console('boot') end }\n",
+    });
+    const path = try temp.dir.realPathFileAlloc(testing.io, ".", testing.allocator);
+    defer testing.allocator.free(path);
 
-    for ([_][]const u8{ "Return", "ret" }) |name| {
-        const source = try std.fmt.allocPrint(arena.allocator(), "type \"before\" {s}\n", .{name});
-        var parser: dsl.Parser = .{ .allocator = arena.allocator(), .source = source };
-        const script = try parser.parse();
+    var fake: Fake = .{};
+    var host: runner.Runner(Fake) = .{
+        .backend = &fake,
+        .allocator = testing.allocator,
+        .output = .{ .io = testing.io, .dir = temp.dir },
+        .timeouts = .{},
+    };
+    var vm: lua.VM = .{};
+    defer vm.deinit();
+    try run_test_script(&vm, "require('fixture_helper').check()", &host, temp.dir, path);
+}
 
+test "Lua syntax errors report the file and line before execution" {
+    var vm: lua.VM = .{};
+    defer vm.deinit();
+    try testing.expectError(error.LuaError, vm.compile(testing.allocator, "nested/invalid.lua", "local value = 10\nlocal = 0"));
+    try testing.expect(std.mem.indexOf(u8, vm.error_detail().?, "nested/invalid.lua:2:") != null);
+}
+
+test "Lua rejects invalid input before sending any events for the call" {
+    const cases = [_]struct { source: []const u8, detail: []const u8 }{
+        .{ .source = "test.input.type('before', 3)", .detail = "ExpectedEnumValue" },
+        .{ .source = "test.input.type('before', ashet.FileSystemId.system)", .detail = "WrongEnumType" },
+        .{ .source = "test.input.type('before', '🙂')", .detail = "UnrepresentableText" },
+        .{ .source = "test.mouse.scroll(1, 2, 3)", .detail = "InvalidArgumentCount" },
+        .{ .source = "test.mouse.left('press')", .detail = "ExpectedButtonState" },
+        .{ .source = "test.mouse.move(1, 2, '1.5s')", .detail = "InvalidDuration" },
+        .{ .source = "test.wait '4294967296ms'", .detail = "InvalidDuration" },
+    };
+
+    var temp = testing.tmpDir(.{});
+    defer temp.cleanup();
+    for (cases) |case| {
         var fake: Fake = .{};
-        var machine: runner.Runner(Fake) = .{
+        var host: runner.Runner(Fake) = .{
             .backend = &fake,
             .allocator = testing.allocator,
-            .output = .{ .io = testing.io, .dir = std.Io.Dir.cwd() },
+            .output = .{ .io = testing.io, .dir = temp.dir },
             .timeouts = .{},
         };
-        try testing.expectError(error.UnsupportedKey, machine.run(script, 100));
+        var vm: lua.VM = .{};
+        defer vm.deinit();
+        try testing.expectError(error.LuaError, run_test_script(&vm, case.source, &host, temp.dir, "."));
+        const detail = vm.error_detail().?;
+        try testing.expect(std.mem.indexOf(u8, detail, case.detail) != null);
+        try testing.expect(std.mem.indexOf(u8, detail, "fixture.lua:1:") != null);
+        try testing.expect(std.mem.indexOf(u8, detail, "stack traceback:") != null);
         try testing.expectEqual(0, fake.key_changes);
+        try testing.expectEqual(0, fake.transitions);
+        try testing.expectEqual(input.Delta{ .x = 0, .y = 0 }, fake.delta);
+        try testing.expectEqual(input.Delta{ .x = 0, .y = 0 }, fake.wheel_delta);
     }
 }
 
+test "Lua screenshots reject traversal and runner paths" {
+    var temp = testing.tmpDir(.{});
+    defer temp.cleanup();
+    var fake: Fake = .{};
+    var host: runner.Runner(Fake) = .{
+        .backend = &fake,
+        .allocator = testing.allocator,
+        .output = .{ .io = testing.io, .dir = temp.dir },
+        .timeouts = .{},
+    };
+    var vm: lua.VM = .{};
+    defer vm.deinit();
+    try run_test_script(&vm,
+        \\for _, path in ipairs({ "../outside.abm", "/outside.abm", ".scratch/x.abm", "console.log" }) do
+        \\    local ok, err = pcall(test.screenshot, path)
+        \\    assert(not ok and err:find("InvalidScreenshotPath", 1, true))
+        \\end
+    , &host, temp.dir, ".");
+}
+
 test "barrier, startup, console, and script deadlines give distinct failures" {
-    const cases = [_]struct { source: []const u8, console: []const u8, err: anyerror }{
+    const cases = [_]struct { source: []const u8, console: []const u8, err: anyerror, detail: ?[]const u8 = null }{
         .{
-            .source = "barrier\nassert console \"boot\"\n",
+            .source = "test.barrier()\ntest.assert.console 'boot'\n",
             .console = "boot main: start application successfully loaded!",
-            .err = error.ConsoleAssertionFailed,
+            .err = error.LuaError,
+            .detail = "ConsoleAssertionFailed looking for \"boot\"",
         },
         .{ .source = "", .console = "boot", .err = error.BootTimeout },
-        .{ .source = "wait \"never\"\n", .console = "main: start application successfully loaded!", .err = error.ConsoleTimeout },
-        .{ .source = "wait 1s\n", .console = "main: start application successfully loaded!", .err = error.ScriptTimeout },
-        .{ .source = "wait \"LOADED!\"\n", .console = "main: start application successfully loaded!", .err = error.ConsoleTimeout },
+        .{ .source = "test.wait 'never'", .console = runner.ready_marker, .err = error.LuaError, .detail = "ConsoleTimeout looking for \"never\"" },
+        .{ .source = "test.wait '1s'", .console = runner.ready_marker, .err = error.ScriptTimeout },
+        .{ .source = "test.wait 'LOADED!'", .console = runner.ready_marker, .err = error.LuaError, .detail = "ConsoleTimeout" },
         .{ .source = "", .console = "boot Kernel Panic: fault", .err = error.KernelPanic },
         .{ .source = "", .console = "boot PANIC: fault", .err = error.KernelPanic },
     };
 
-    var arena = std.heap.ArenaAllocator.init(testing.allocator);
-    defer arena.deinit();
-
+    var temp = testing.tmpDir(.{});
+    defer temp.cleanup();
     for (cases) |case| {
         var fake: Fake = .{ .console = case.console, .later = "" };
-        var machine: runner.Runner(Fake) = .{
+        var host: runner.Runner(Fake) = .{
             .backend = &fake,
             .allocator = testing.allocator,
-            .output = .{ .io = testing.io, .dir = std.Io.Dir.cwd() },
+            .output = .{ .io = testing.io, .dir = temp.dir },
             .timeouts = .{
                 .console_wait = .from_milliseconds(25),
                 .script = .from_milliseconds(50),
             },
         };
-
-        var parser: dsl.Parser = .{ .allocator = arena.allocator(), .source = case.source };
-        try testing.expectError(case.err, machine.run(try parser.parse(), 40));
+        var vm: lua.VM = .{};
+        defer vm.deinit();
+        try testing.expectError(case.err, run_test_script(&vm, case.source, &host, temp.dir, "."));
+        if (case.detail) |detail| {
+            try testing.expect(std.mem.indexOf(u8, vm.error_detail().?, detail) != null);
+        }
     }
+}
+
+test "Lua instruction hook enforces the deadline inside a protected call" {
+    var temp = testing.tmpDir(.{});
+    defer temp.cleanup();
+    var fake: Fake = .{ .real_clock = true };
+    var host: runner.Runner(Fake) = .{
+        .backend = &fake,
+        .allocator = testing.allocator,
+        .output = .{ .io = testing.io, .dir = temp.dir },
+        .timeouts = .{ .script = .from_milliseconds(50) },
+    };
+    var vm: lua.VM = .{};
+    defer vm.deinit();
+    try testing.expectError(error.ScriptTimeout, run_test_script(&vm, "pcall(function() while true do end end)", &host, temp.dir, "."));
 }
 
 test "keymap inverses preserve guest layout and modifiers" {

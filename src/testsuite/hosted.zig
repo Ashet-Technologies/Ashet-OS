@@ -5,7 +5,7 @@ const builtin = @import("builtin");
 const abi = @import("ashet-abi");
 const config = @import("config.zig");
 const diagnostics = @import("diagnostics.zig");
-const dsl = @import("dsl.zig");
+const guest_input = @import("input.zig");
 const image = @import("image.zig");
 
 const Io = std.Io;
@@ -44,7 +44,6 @@ pub const Hosted = struct {
         profile: config.Config,
         dir: Io.Dir,
         _: []const u8,
-        enable_rpc: bool,
     ) !void {
         const target = profile.driver.hosted;
         const mode = target.launch_mode(builtin.os.tag) orelse return error.UnsupportedHostedTarget;
@@ -62,12 +61,12 @@ pub const Hosted = struct {
         errdefer input_listener.deinit(io);
         var video_listener = try loopback.listen(io, .{ .kernel_backlog = 1 });
         errdefer video_listener.deinit(io);
-        var serial_listener = if (enable_rpc) try loopback.listen(io, .{ .kernel_backlog = 1 }) else null;
-        errdefer if (serial_listener) |*listener| listener.deinit(io);
+        var serial_listener = try loopback.listen(io, .{ .kernel_backlog = 1 });
+        errdefer serial_listener.deinit(io);
 
         var args_arena = std.heap.ArenaAllocator.init(allocator);
         defer args_arena.deinit();
-        const serial_port = if (serial_listener) |listener| listener.socket.address.getPort() else null;
+        const serial_port = serial_listener.socket.address.getPort();
         const args = try profile.hosted_argv(args_arena.allocator(), mode, input_listener.socket.address, video_listener.socket.address, serial_port);
 
         // An argv[0] without a slash is resolved through PATH by spawn.
@@ -125,9 +124,7 @@ pub const Hosted = struct {
         self.input = try self.accept_device(&self.input_listener, deadline);
         self.video = try self.accept_device(&self.video_listener, deadline);
         self.video_reader = try self.io.concurrent(Screen.read_frames, .{ &self.screen, self.io, self.video.? });
-        if (self.serial_listener != null) {
-            self.serial = try self.accept_device(&self.serial_listener, deadline);
-        }
+        self.serial = try self.accept_device(&self.serial_listener, deadline);
     }
 
     /// Transfers ownership of the connected serial stream to the RPC client.
@@ -193,11 +190,11 @@ pub const Hosted = struct {
         try self.send(input_record(.key, down, @bitCast(@as(u16, @backingInt(usage))), 0), deadline);
     }
 
-    pub fn motion(self: *Hosted, delta: dsl.Delta, deadline: i64) !void {
+    pub fn motion(self: *Hosted, delta: guest_input.Delta, deadline: i64) !void {
         try self.send(input_record(.motion, false, @intCast(delta.x), @intCast(delta.y)), deadline);
     }
 
-    pub fn button(self: *Hosted, name: dsl.Button, down: bool, deadline: i64) !void {
+    pub fn button(self: *Hosted, name: guest_input.Button, down: bool, deadline: i64) !void {
         const code: abi.MouseButton = switch (name) {
             .left => .left,
             .middle => .middle,
@@ -206,7 +203,7 @@ pub const Hosted = struct {
         try self.send(input_record(.button, down, @bitCast(@as(u16, @backingInt(code))), 0), deadline);
     }
 
-    pub fn wheel(self: *Hosted, delta: dsl.Delta, deadline: i64) !void {
+    pub fn wheel(self: *Hosted, delta: guest_input.Delta, deadline: i64) !void {
         try self.send(input_record(.scroll, false, @intCast(delta.x), @intCast(delta.y)), deadline);
     }
 

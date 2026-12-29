@@ -48,12 +48,12 @@ run machine:
 
 # Build the OS images and run the smoke test for every config.
 test: build-test-image build-testsuite \
-    (run-testsuite-full "tests/scripts/video.smoke") \
-    (run-testsuite-full "tests/scripts/bios.smoke")
-    ./zig-out/bin/testsuite --config tests/configs/x86-hosted-linux.ini    tests/scripts/rpc.smoke
-    ./zig-out/bin/testsuite --config tests/configs/x86-hosted-windows.ini  tests/scripts/rpc.smoke
-    ./zig-out/bin/testsuite --config tests/configs/x86-pc-generic-bios.ini tests/scripts/rpc.smoke
-    ./zig-out/bin/testsuite --config tests/configs/x86-pc-generic-uefi.ini tests/scripts/rpc.smoke
+    (run-testsuite-full "tests/scripts/video.lua") \
+    (run-testsuite-full "tests/scripts/bios.lua")
+    ./zig-out/bin/testsuite --config tests/configs/x86-hosted-linux.ini    tests/scripts/rpc.lua
+    ./zig-out/bin/testsuite --config tests/configs/x86-hosted-windows.ini  tests/scripts/rpc.lua
+    ./zig-out/bin/testsuite --config tests/configs/x86-pc-generic-bios.ini tests/scripts/rpc.lua
+    ./zig-out/bin/testsuite --config tests/configs/x86-pc-generic-uefi.ini tests/scripts/rpc.lua
 
 
 [private]
@@ -78,7 +78,7 @@ test-rv32:
 
     # ./zig-out/bin/testsuite --config tests/configs/rv32-qemu-virt.ini      tests/scripts/bios.smoke
     ./zig-out/bin/testsuite \
-        --config tests/configs/rv32-qemu-virt.coverage.ini \
+        --config tests/configs/rv32-qemu-virt.ini \
         --coverage-plugin zig-out/lib/libashet-coverage.so \
         tests/scripts/video.smoke
 

@@ -5,12 +5,11 @@ const builtin = @import("builtin");
 const args_parser = @import("args");
 const config = @import("config.zig");
 const diagnostics = @import("diagnostics.zig");
-const dsl = @import("dsl.zig");
+const lua = @import("lua.zig");
 const duration = @import("duration.zig");
 const runner = @import("runner.zig");
 const qemu = @import("qemu.zig");
 const hosted = @import("hosted.zig");
-const rpc = @import("remote-rpc-client");
 
 const timeout_defaults: runner.Timeouts = .{};
 
@@ -26,7 +25,7 @@ const CliOptions = struct {
     pub const shorthands = .{ .h = "help" };
 
     pub const meta = .{
-        .usage_summary = "--config CONFIG [options] SCRIPT",
+        .usage_summary = "--config CONFIG [options] SCRIPT.lua",
         .option_docs = .{
             .help = "Show this help",
             .config = "Required launch profile",
@@ -129,7 +128,11 @@ fn run(init: std.process.Init, options: Options) !void {
     };
     var config_parser: config.Parser = .{ .allocator = allocator, .source = profile_source };
     var profile = config_parser.parse() catch |err| {
-        std.debug.print("{s}:{d}: {t}\n", .{ options.config_path, config_parser.error_line, err });
+        std.debug.print("{s}:{d}: {t}", .{ options.config_path, config_parser.error_line, err });
+        if (err == error.MissingRpc) {
+            std.debug.print(" (QEMU profiles require a $RPC argument)", .{});
+        }
+        std.debug.print("\n", .{});
         return error.Reported;
     };
 
@@ -166,9 +169,14 @@ fn run(init: std.process.Init, options: Options) !void {
     const source = cwd.readFileAlloc(io, options.script, allocator, .unlimited) catch |err| {
         return diagnostics.path_error("read script", options.script, err);
     };
-    var parser: dsl.Parser = .{ .allocator = allocator, .source = source };
-    const statements = parser.parse() catch |err| {
-        report(options.script, parser.error_location, err, null, null);
+    var vm: lua.VM = .{};
+    defer vm.deinit();
+    vm.compile(allocator, options.script, source) catch |err| {
+        if (vm.error_detail()) |detail| {
+            std.debug.print("{s}\n", .{detail});
+        } else {
+            report(options.script, err, null);
+        }
         return error.Reported;
     };
 
@@ -197,7 +205,7 @@ fn run(init: std.process.Init, options: Options) !void {
                 const output = try std.fs.path.join(allocator, &.{ artifacts, report_name });
                 profile = try profile.with_coverage(allocator, paths.plugin, paths.elf, output, paths.source_root);
             }
-            run_backend(qemu.Qemu, init, options, profile, statements, dir, scratch) catch |err| {
+            run_backend(qemu.Qemu, init, options, profile, &vm, dir, scratch) catch |err| {
                 if (coverage != null) {
                     std.debug.print("QEMU log: {s}/{s}\n", .{ artifacts, qemu.log_name });
                 }
@@ -215,7 +223,7 @@ fn run(init: std.process.Init, options: Options) !void {
                 std.debug.print("Coverage: {s}/{s}\n", .{ artifacts, report_name });
             }
         },
-        .hosted => try run_backend(hosted.Hosted, init, options, profile, statements, dir, scratch),
+        .hosted => try run_backend(hosted.Hosted, init, options, profile, &vm, dir, scratch),
     }
 
     std.debug.print("PASS {s}\n", .{options.script});
@@ -226,61 +234,63 @@ fn run_backend(
     init: std.process.Init,
     options: Options,
     profile: config.Config,
-    statements: []const dsl.Statement,
+    vm: *lua.VM,
     dir: std.Io.Dir,
     scratch: []const u8,
 ) !void {
     const io = init.io;
     const boot_deadline = std.Io.Clock.awake.now(io).toMilliseconds() +| options.timeouts.boot.milliseconds();
     var backend: Backend = undefined;
-    try backend.start(io, init.gpa, init.environ_map, profile, dir, scratch, dsl.uses_lua(statements));
+    try backend.start(io, init.gpa, init.environ_map, profile, dir, scratch);
     defer backend.deinit();
 
     backend.connect(boot_deadline) catch |err| {
-        report(options.script, null, err, backend.error_detail, null);
+        report(options.script, err, backend.error_detail);
         const log_name = if (Backend == qemu.Qemu) qemu.log_name else "console.log";
         print_log_tail(io, dir, log_name);
         return error.Reported;
     };
 
-    const client: ?rpc.Client = if (backend.take_serial()) |socket|
-        .{ .io = io, .allocator = init.gpa, .connection = .{ .socket = socket } }
-    else
-        null;
-    var machine: runner.Runner(Backend) = undefined;
+    var machine: runner.Runner(Backend) = .{
+        .backend = &backend,
+        .allocator = init.gpa,
+        .timeouts = options.timeouts,
+        .output = .{ .io = io, .dir = dir },
+    };
     {
-        machine = .{
-            .backend = &backend,
-            .allocator = init.gpa,
-            .timeouts = options.timeouts,
-            .output = .{ .io = io, .dir = dir },
-            .script_dir = std.fs.path.dirname(options.script) orelse ".",
-            .lua_vm = .{ .client = client, .target = profile.target },
+        const serial = backend.take_serial() orelse {
+            report(options.script, error.RpcConnectionMissing, null);
+            return error.Reported;
         };
-        defer machine.lua_vm.deinit();
-        machine.run(statements, boot_deadline) catch |err| {
-            if (err != error.Reported) {
-                const statement = machine.statement;
-                const location = if (statement) |current| current.location else null;
-                const detail = machine.lua_vm.error_detail() orelse backend.error_detail;
-                if (err == error.LuaError and statement != null and statement.?.action == .lua_call) {
-                    const loc = statement.?.location;
-                    std.debug.print("{s}:{d}:{d}: Lua function '{s}' failed: {s}\n", .{
-                        options.script, loc.line, loc.column, statement.?.action.lua_call.name, detail orelse @errorName(err),
-                    });
-                } else {
-                    report(options.script, location, err, detail, machine.console_pattern);
-                }
-                if (Backend == hosted.Hosted) {
-                    print_log_tail(io, dir, "console.log");
-                }
+        vm.client = .{ .io = io, .allocator = init.gpa, .connection = .{ .socket = serial } };
+        defer vm.deinit();
+
+        machine.wait_for_boot(boot_deadline) catch |err| {
+            std.debug.print("{s}: {t} looking for \"{s}\"\n", .{ options.script, err, runner.ready_marker });
+            if (Backend == hosted.Hosted) {
+                print_log_tail(io, dir, "console.log");
             }
+            return error.Reported;
+        };
+
+        // Setup and startup have their own deadline. Script time starts here.
+        const deadline = machine.now() +| options.timeouts.script.milliseconds();
+        const script_dir = std.fs.path.dirname(options.script) orelse ".";
+        vm.execute(&machine, profile.target, script_dir, deadline) catch |err| {
+            report(options.script, err, vm.error_detail() orelse backend.error_detail);
+            if (Backend == hosted.Hosted) {
+                print_log_tail(io, dir, "console.log");
+            }
+            return error.Reported;
+        };
+        machine.check_script(deadline) catch |err| {
+            report(options.script, err, backend.error_detail);
             return error.Reported;
         };
     }
 
     backend.finish() catch |err| {
-        report(options.script, null, err, backend.error_detail, null);
+        report(options.script, err, backend.error_detail);
         if (Backend == hosted.Hosted) {
             print_log_tail(io, dir, "console.log");
         }
@@ -288,7 +298,7 @@ fn run_backend(
     };
 
     machine.check_console() catch |err| {
-        report(options.script, null, err, null, null);
+        report(options.script, err, null);
         return error.Reported;
     };
 }
@@ -338,19 +348,9 @@ fn create_artifacts(io: std.Io, allocator: std.mem.Allocator, root: []const u8) 
     }
 }
 
-fn report(script: []const u8, location: ?dsl.Location, err: anyerror, detail: ?[]const u8, pattern: ?[]const u8) void {
-    if (location) |loc| {
-        std.debug.print("{s}:{d}:{d}: {t}", .{ script, loc.line, loc.column, err });
-    } else {
-        std.debug.print("{s}: {t}", .{ script, err });
-    }
-
-    if (pattern) |needle| {
-        std.debug.print(" looking for \"{f}\"", .{std.zig.fmtString(needle)});
-    }
+fn report(script: []const u8, err: anyerror, detail: ?[]const u8) void {
+    std.debug.print("{s}: {t}\n", .{ script, err });
     if (detail) |message| {
-        std.debug.print(" ({s})", .{message});
+        std.debug.print("{s}\n", .{message});
     }
-
-    std.debug.print("\n", .{});
 }

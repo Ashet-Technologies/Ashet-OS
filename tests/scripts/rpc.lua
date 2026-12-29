@@ -1,8 +1,10 @@
+test.wait "remote-rpc listening on COM2"
+
 local expected = { "hello from Lua", "42" }
 local calls = 0
 local last_time
 
-function check_rpc(message)
+local function check_rpc(message)
     calls = calls + 1
     assert(type(message) == "string" and message == expected[calls])
     local now = ashet.clock.monotonic().value
@@ -16,7 +18,7 @@ local function fails_with(expected, action)
     assert(not ok and message:find(expected, 1, true), tostring(message))
 end
 
-function check_arguments()
+local function check_arguments()
     local fs = ashet.fs
     assert(fs.find_filesystem { name = "SYS" } == fs.find_filesystem("SYS"))
     assert(fs.find_filesystem({}) == fs.find_filesystem(""))
@@ -43,7 +45,7 @@ function check_arguments()
     fails_with("argument 'path': ExpectedTable", function() fs.OpenDrive { fs_id = system, path = 3 } end)
 end
 
-function check_buffers()
+local function check_buffers()
     local point = rpc.Buffer(ashet.Point)
     assert(point.x == 0 and point.y == 0)
     point.x = -123
@@ -128,7 +130,7 @@ function check_buffers()
     assert(rpc.read(large, #pattern) == pattern)
 end
 
-function check_buffer_arcs()
+local function check_buffer_arcs()
     local serial = ashet.io.serial
     local port = serial.open(enum.from_value(serial.SerialPortID, 0))
     local buffer = rpc.Buffer(rpc.u8, 8)
@@ -146,3 +148,9 @@ function check_buffer_arcs()
     assert(done.await() == 4)
     rpc.free(bytes)
 end
+
+check_rpc("hello from Lua")
+check_rpc("42")
+check_arguments()
+check_buffers()
+check_buffer_arcs()

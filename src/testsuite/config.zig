@@ -46,8 +46,6 @@ pub const Config = struct {
     executable: []const u8,
     args: []const Argument,
     symbols: std.StringHashMapUnmanaged([]const u8),
-    has_rpc: bool = false,
-
     /// Appends the coverage plugin to a QEMU profile.
     pub fn with_coverage(self: Config, allocator: std.mem.Allocator, plugin: []const u8, elf: []const u8, output: []const u8, source_root: []const u8) !Config {
         std.debug.assert(self.driver == .qemu);
@@ -87,7 +85,7 @@ pub const Config = struct {
         allocator: std.mem.Allocator,
         syslog: []const u8,
         qmp: []const u8,
-        rpc: ?[]const u8,
+        rpc: []const u8,
     ) ![][]const u8 {
         const result = try allocator.alloc([]const u8, self.args.len + 1);
         result[0] = self.executable;
@@ -97,27 +95,21 @@ pub const Config = struct {
                 .literal => |word| word,
                 .syslog => try std.fmt.allocPrint(allocator, "unix:{s},server=off", .{syslog}),
                 .qmp => try std.fmt.allocPrint(allocator, "unix:{s},server=off", .{qmp}),
-                .rpc => if (rpc) |path|
-                    try std.fmt.allocPrint(allocator, "unix:{s},server=off", .{path})
-                else
-                    "null",
-                .rpc_chardev => |id| if (rpc) |path|
-                    try std.fmt.allocPrint(allocator, "socket,id={s},path={s},server=off", .{ id, path })
-                else
-                    try std.fmt.allocPrint(allocator, "null,id={s}", .{id}),
+                .rpc => try std.fmt.allocPrint(allocator, "unix:{s},server=off", .{rpc}),
+                .rpc_chardev => |id| try std.fmt.allocPrint(allocator, "socket,id={s},path={s},server=off", .{ id, rpc }),
             };
         }
 
         return result;
     }
 
-    /// Builds hosted launch arguments with plain logs and adds COM1 and COM2 for an RPC run.
-    pub fn hosted_argv(self: Config, allocator: std.mem.Allocator, mode: Hosted.LaunchMode, input_endpoint: std.Io.net.IpAddress, video_endpoint: std.Io.net.IpAddress, serial_port: ?u16) ![][]const u8 {
+    /// Builds hosted launch arguments with plain logs and adds COM1 and COM2 for guest RPC.
+    pub fn hosted_argv(self: Config, allocator: std.mem.Allocator, mode: Hosted.LaunchMode, input_endpoint: std.Io.net.IpAddress, video_endpoint: std.Io.net.IpAddress, serial_port: u16) ![][]const u8 {
         const wine = mode == .wine;
         const prefix_len: usize = if (wine) 1 else 0;
         const profile_args_start = prefix_len + 2;
         const device_start = profile_args_start + self.args.len;
-        const result = try allocator.alloc([]const u8, device_start + @as(usize, if (serial_port != null) 4 else 2));
+        const result = try allocator.alloc([]const u8, device_start + 4);
         errdefer allocator.free(result);
 
         if (wine) result[0] = "wine";
@@ -125,7 +117,7 @@ pub const Config = struct {
         result[prefix_len + 1] = "--no-color";
         for (self.args, result[profile_args_start..device_start]) |arg, *slot| {
             slot.* = arg.literal;
-            if (serial_port != null and (std.mem.startsWith(u8, arg.literal, "serial;") or std.mem.eql(u8, arg.literal, "serial")))
+            if (std.mem.startsWith(u8, arg.literal, "serial;") or std.mem.eql(u8, arg.literal, "serial"))
                 return error.ConflictingHostedSerialDevice;
         }
         const size = self.driver.hosted.size.?;
@@ -136,10 +128,8 @@ pub const Config = struct {
         });
         errdefer allocator.free(video);
         result[device_start..][0..2].* = .{ input, video };
-        if (serial_port) |port| {
-            result[device_start + 2] = "serial;dummy";
-            result[device_start + 3] = try std.fmt.allocPrint(allocator, "serial;tcp;127.0.0.1;{d}", .{port});
-        }
+        result[device_start + 2] = "serial;dummy";
+        result[device_start + 3] = try std.fmt.allocPrint(allocator, "serial;tcp;127.0.0.1;{d}", .{serial_port});
         return result;
     }
 };
@@ -389,6 +379,9 @@ const ParseState = struct {
                 if (!self.has_qmp) {
                     return error.MissingQmp;
                 }
+                if (!self.has_rpc) {
+                    return error.MissingRpc;
+                }
                 break :blk .qemu;
             },
             .hosted => blk: {
@@ -406,7 +399,6 @@ const ParseState = struct {
             .executable = executable,
             .args = self.args.items,
             .symbols = self.symbols,
-            .has_rpc = self.has_rpc,
         };
     }
 };

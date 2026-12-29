@@ -1,6 +1,10 @@
 -- This file was generated with AI
 
-function check_system_font()
+test.wait "remote-rpc listening on COM2"
+
+local assert_syscall_error = require("support.assert-syscall-error")
+
+local function check_system_font()
     local draw = ashet.draw
     assert_syscall_error("draw.get_system_font", "FileNotFound", draw.get_system_font, "missing-test-font")
     assert_syscall_error("draw.create_font", "InvalidData", draw.create_font, "invalid font bytes")
@@ -19,3 +23,5 @@ function check_system_font()
     ashet.resources.release(font)
     assert_syscall_error("draw.measure_text_size", "InvalidHandle", draw.measure_text_size, font, "A")
 end
+
+check_system_font()

@@ -1,5 +1,7 @@
 -- This file was generated with AI
 
+test.wait "remote-rpc listening on COM2"
+
 local volume_names = {
     ["arm-ashet-vhc"] = "VIRTIO0",
     ["arm-qemu-virt"] = "PF0",
@@ -9,7 +11,7 @@ local volume_names = {
     ["x86-pc-generic"] = "AT0.2",
 }
 
-function check_filesystem_lookup()
+local function check_filesystem_lookup()
     local find = ashet.fs.find_filesystem
     local ids = ashet.FileSystemId
     assert(find("SYS") == ids.system, "SYS did not resolve to the boot filesystem")
@@ -24,3 +26,5 @@ function check_filesystem_lookup()
         assert(find(name:lower()) == volume, ("volume %s lookup is not case insensitive"):format(name))
     end
 end
+
+check_filesystem_lookup()

@@ -1,6 +1,8 @@
 -- This file was generated with AI
 
-function check_process_memory()
+test.wait "remote-rpc listening on COM2"
+
+local function check_process_memory()
     local memory = ashet.process.memory
     -- The ABI encodes pointer alignment as log2(bytes).
     local allocations = {
@@ -23,3 +25,5 @@ function check_process_memory()
         memory.release({ ptr = allocation.address, len = allocation.size }, allocation.alignment)
     end
 end
+
+check_process_memory()
