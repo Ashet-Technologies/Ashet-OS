@@ -5,10 +5,10 @@ pub fn build(b: *std.Build) void {
     const target = AshetOS.standardTargetOption(b);
     const optimize = b.standardOptimizeOption(.{});
 
-   const sdk = AshetOS.init(b, "AshetOS", .{ .target = target });
+    const sdk = AshetOS.init(b, "AshetOS", .{ .target = target });
 
     const app = sdk.addApp(.{
-        .name = "init",
+        .name = "default-init",
         .target = target,
         .optimize = optimize,
         .root_source_file = b.path("init.zig"),

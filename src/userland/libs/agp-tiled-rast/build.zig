@@ -6,6 +6,7 @@ pub fn build(b: *std.Build) void {
     const target = b.standardTargetOptions(.{});
     const optimize = b.standardOptimizeOption(.{});
 
+    const libgif = b.dependency("libgif", .{}).module("libgif");
     const abi_dep = b.dependency("abi", .{});
     const agp_dep = b.dependency("agp", .{});
     const agp_swrast_dep = b.dependency("agp_swrast", .{});
@@ -37,6 +38,7 @@ pub fn build(b: *std.Build) void {
             .target = target,
             .optimize = optimize,
             .imports = &.{
+                .{ .name = "libgif", .module = libgif },
                 .{ .name = "ashet-abi", .module = abi_mod },
                 .{ .name = "agp", .module = agp_mod },
                 .{ .name = "agp-tiled-rast", .module = rast_mod },
@@ -56,6 +58,7 @@ pub fn build(b: *std.Build) void {
             .target = target,
             .optimize = optimize,
             .imports = &.{
+                .{ .name = "libgif", .module = libgif },
                 .{ .name = "ashet-abi", .module = abi_mod },
                 .{ .name = "agp", .module = agp_mod },
                 .{ .name = "agp-tiled-rast", .module = rast_mod },

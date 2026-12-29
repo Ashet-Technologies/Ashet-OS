@@ -3,6 +3,9 @@
 
 const std = @import("std");
 
+/// Identifies the Ashet OS machine selected by the launch profile.
+pub const Target = @import("machine-id").MachineID;
+
 pub const Driver = union(enum) {
     qemu,
     hosted: Hosted,
@@ -39,18 +42,50 @@ pub const ScreenSize = struct {
 
 pub const Config = struct {
     driver: Driver,
+    target: Target,
     executable: []const u8,
     args: []const Argument,
     symbols: std.StringHashMapUnmanaged([]const u8),
-    has_rpc: bool = false,
+    /// Appends the coverage plugin to a QEMU profile.
+    pub fn with_coverage(self: Config, allocator: std.mem.Allocator, plugin: []const u8, elf: []const u8, output: []const u8, source_root: []const u8) !Config {
+        std.debug.assert(self.driver == .qemu);
 
-    /// Builds the QEMU command line with the sockets selected for this run.
+        var spec = std.Io.Writer.Allocating.init(allocator);
+        defer spec.deinit();
+        const keys = [_][]const u8{ "file", "elf", "out", "source_root" };
+        const paths = [_][]const u8{ plugin, elf, output, source_root };
+        for (keys, paths, 0..) |key, path, index| {
+            if (index != 0) {
+                try spec.writer.writeByte(',');
+            }
+            try spec.writer.print("{s}=", .{key});
+
+            // QEMU treats a doubled comma as part of the option value.
+            var parts = std.mem.splitScalar(u8, path, ',');
+            try spec.writer.writeAll(parts.first());
+            while (parts.next()) |part| {
+                try spec.writer.writeAll(",,");
+                try spec.writer.writeAll(part);
+            }
+        }
+
+        const args = try allocator.alloc(Argument, self.args.len + 2);
+        errdefer allocator.free(args);
+        @memcpy(args[0..self.args.len], self.args);
+        args[self.args.len..][0..2].* = .{ .{ .literal = "-plugin" }, .{ .literal = try spec.toOwnedSlice() } };
+
+        var result = self;
+        result.args = args;
+        return result;
+    }
+
+    /// Builds the QEMU command line in the caller's arena using the selected socket paths.
     pub fn argv(
         self: Config,
         allocator: std.mem.Allocator,
         syslog: []const u8,
         qmp: []const u8,
-        rpc: ?[]const u8,
+        rpc: []const u8,
     ) ![][]const u8 {
         const result = try allocator.alloc([]const u8, self.args.len + 1);
         result[0] = self.executable;
@@ -58,28 +93,31 @@ pub const Config = struct {
         for (self.args, result[1..]) |arg, *slot| {
             slot.* = switch (arg) {
                 .literal => |word| word,
-                .syslog => syslog,
-                .qmp => qmp,
-                .rpc => rpc orelse "null",
+                .syslog => try std.fmt.allocPrint(allocator, "unix:{s},server=off", .{syslog}),
+                .qmp => try std.fmt.allocPrint(allocator, "unix:{s},server=off", .{qmp}),
+                .rpc => try std.fmt.allocPrint(allocator, "unix:{s},server=off", .{rpc}),
+                .rpc_chardev => |id| try std.fmt.allocPrint(allocator, "socket,id={s},path={s},server=off", .{ id, rpc }),
             };
         }
 
         return result;
     }
 
-    /// Builds hosted launch arguments and adds COM1 and COM2 for an RPC run.
-    pub fn hosted_argv(self: Config, allocator: std.mem.Allocator, mode: Hosted.LaunchMode, input_endpoint: std.Io.net.IpAddress, video_endpoint: std.Io.net.IpAddress, serial_port: ?u16) ![][]const u8 {
+    /// Builds hosted launch arguments with plain logs and adds COM1 and COM2 for guest RPC.
+    pub fn hosted_argv(self: Config, allocator: std.mem.Allocator, mode: Hosted.LaunchMode, input_endpoint: std.Io.net.IpAddress, video_endpoint: std.Io.net.IpAddress, serial_port: u16) ![][]const u8 {
         const wine = mode == .wine;
         const prefix_len: usize = if (wine) 1 else 0;
-        const device_start = prefix_len + 1 + self.args.len;
-        const result = try allocator.alloc([]const u8, device_start + @as(usize, if (serial_port != null) 4 else 2));
+        const profile_args_start = prefix_len + 2;
+        const device_start = profile_args_start + self.args.len;
+        const result = try allocator.alloc([]const u8, device_start + 4);
         errdefer allocator.free(result);
 
         if (wine) result[0] = "wine";
         result[prefix_len] = self.executable;
-        for (self.args, result[prefix_len + 1 ..][0..self.args.len]) |arg, *slot| {
+        result[prefix_len + 1] = "--no-color";
+        for (self.args, result[profile_args_start..device_start]) |arg, *slot| {
             slot.* = arg.literal;
-            if (serial_port != null and (std.mem.startsWith(u8, arg.literal, "serial;") or std.mem.eql(u8, arg.literal, "serial")))
+            if (std.mem.startsWith(u8, arg.literal, "serial;") or std.mem.eql(u8, arg.literal, "serial"))
                 return error.ConflictingHostedSerialDevice;
         }
         const size = self.driver.hosted.size.?;
@@ -90,10 +128,8 @@ pub const Config = struct {
         });
         errdefer allocator.free(video);
         result[device_start..][0..2].* = .{ input, video };
-        if (serial_port) |port| {
-            result[device_start + 2] = "serial;dummy";
-            result[device_start + 3] = try std.fmt.allocPrint(allocator, "serial;tcp;127.0.0.1;{d}", .{port});
-        }
+        result[device_start + 2] = "serial;dummy";
+        result[device_start + 3] = try std.fmt.allocPrint(allocator, "serial;tcp;127.0.0.1;{d}", .{serial_port});
         return result;
     }
 };
@@ -115,6 +151,7 @@ pub const Argument = union(enum) {
     syslog,
     qmp,
     rpc,
+    rpc_chardev: []const u8,
 };
 
 const Section = enum { system, qemu, hosted, symbols };
@@ -150,6 +187,7 @@ const ParseState = struct {
     sections: std.EnumSet(Section) = .{},
 
     driver: ?std.meta.Tag(Driver) = null,
+    target: ?Target = null,
     executable: ?[]const u8 = null,
     args: std.ArrayList(Argument) = .empty,
     symbols: std.StringHashMapUnmanaged([]const u8) = .empty,
@@ -216,15 +254,21 @@ const ParseState = struct {
         key: []const u8,
         words: *Words,
     ) !void {
-        if (!std.mem.eql(u8, key, "driver")) {
+        if (std.mem.eql(u8, key, "driver")) {
+            if (self.driver != null) {
+                return error.DuplicateDriver;
+            }
+            const driver = try words.single(allocator);
+            self.driver = std.meta.stringToEnum(std.meta.Tag(Driver), driver) orelse return error.UnsupportedDriver;
+        } else if (std.mem.eql(u8, key, "target")) {
+            if (self.target != null) {
+                return error.DuplicateTarget;
+            }
+            const target = try words.single(allocator);
+            self.target = std.meta.stringToEnum(Target, target) orelse return error.InvalidTarget;
+        } else {
             return error.UnknownSystemKey;
         }
-        if (self.driver != null) {
-            return error.DuplicateDriver;
-        }
-
-        const driver = try words.single(allocator);
-        self.driver = std.meta.stringToEnum(std.meta.Tag(Driver), driver) orelse return error.UnsupportedDriver;
     }
 
     fn read_backend(
@@ -295,13 +339,20 @@ const ParseState = struct {
             self.has_qmp = true;
             return .qmp;
         }
-        if (std.mem.eql(u8, word, "$RPC")) {
+        const chardev_prefix = "$RPC,id=";
+        const chardev_id = if (std.mem.startsWith(u8, word, chardev_prefix)) word[chardev_prefix.len..] else null;
+        if (std.mem.eql(u8, word, "$RPC") or chardev_id != null) {
             if (section != .qemu)
                 return error.UnexpectedRpc;
             if (self.has_rpc)
                 return error.DuplicateRpc;
 
             self.has_rpc = true;
+            if (chardev_id) |id| {
+                if (id.len == 0 or std.mem.indexOfScalar(u8, id, ',') != null)
+                    return error.InvalidRpcChardevId;
+                return .{ .rpc_chardev = id };
+            }
             return .rpc;
         }
 
@@ -310,6 +361,7 @@ const ParseState = struct {
 
     fn finish(self: ParseState) !Config {
         const driver = self.driver orelse return error.MissingDriver;
+        const target = self.target orelse return error.MissingTarget;
         const expected_section: Section = switch (driver) {
             .qemu => .qemu,
             .hosted => .hosted,
@@ -327,6 +379,9 @@ const ParseState = struct {
                 if (!self.has_qmp) {
                     return error.MissingQmp;
                 }
+                if (!self.has_rpc) {
+                    return error.MissingRpc;
+                }
                 break :blk .qemu;
             },
             .hosted => blk: {
@@ -338,7 +393,13 @@ const ParseState = struct {
             },
         };
 
-        return .{ .driver = backend, .executable = executable, .args = self.args.items, .symbols = self.symbols, .has_rpc = self.has_rpc };
+        return .{
+            .driver = backend,
+            .target = target,
+            .executable = executable,
+            .args = self.args.items,
+            .symbols = self.symbols,
+        };
     }
 };
 

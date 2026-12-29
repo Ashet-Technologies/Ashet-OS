@@ -1,4 +1,4 @@
-//! Reverse lookup in Ashet's keyboard layouts for the DSL's quoted text.
+//! Reverse lookup in Ashet's keyboard layouts for test script text input.
 
 const std = @import("std");
 
@@ -15,6 +15,12 @@ pub const Stroke = struct {
 
 pub fn get(name: []const u8) ?[]const u8 {
     return maps.get(name);
+}
+
+/// Returns the static name of a supported keymap.
+pub fn canonical_name(name: []const u8) ?[]const u8 {
+    const index = maps.getIndex(name) orelse return null;
+    return maps.keys()[index];
 }
 
 pub fn translate(map: []const u8, text: []const u8, allocator: std.mem.Allocator) ![]const Stroke {

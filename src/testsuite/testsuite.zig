@@ -5,12 +5,11 @@ const builtin = @import("builtin");
 const args_parser = @import("args");
 const config = @import("config.zig");
 const diagnostics = @import("diagnostics.zig");
-const dsl = @import("dsl.zig");
+const lua = @import("lua.zig");
 const duration = @import("duration.zig");
 const runner = @import("runner.zig");
 const qemu = @import("qemu.zig");
 const hosted = @import("hosted.zig");
-const rpc = @import("remote-rpc-client");
 
 const timeout_defaults: runner.Timeouts = .{};
 
@@ -18,6 +17,7 @@ const CliOptions = struct {
     help: bool = false,
     config: []const u8 = "",
     @"artifacts-dir": []const u8 = "zig-out/testsuite-runs",
+    @"coverage-plugin": ?[]const u8 = null,
     @"boot-timeout": duration.Duration = timeout_defaults.boot,
     @"wait-timeout": duration.Duration = timeout_defaults.console_wait,
     @"script-timeout": duration.Duration = timeout_defaults.script,
@@ -25,11 +25,12 @@ const CliOptions = struct {
     pub const shorthands = .{ .h = "help" };
 
     pub const meta = .{
-        .usage_summary = "--config CONFIG [options] SCRIPT",
+        .usage_summary = "--config CONFIG [options] SCRIPT.lua",
         .option_docs = .{
             .help = "Show this help",
             .config = "Required launch profile",
             .@"artifacts-dir" = "Artifact directory (default: zig-out/testsuite-runs)",
+            .@"coverage-plugin" = "QEMU coverage plugin for the RV32 kernel (writes lcov.info)",
             .@"boot-timeout" = "Guest startup timeout (default: 60s)",
             .@"wait-timeout" = "Console wait timeout (default: 10s)",
             .@"script-timeout" = "Script timeout (default: 120s)",
@@ -41,6 +42,7 @@ const Options = struct {
     config_path: []const u8,
     script: []const u8,
     artifacts_dir: []const u8,
+    coverage_plugin: ?[]const u8,
     timeouts: runner.Timeouts,
 
     fn from_cli(cli: CliOptions, positionals: []const [:0]const u8) !Options {
@@ -49,6 +51,11 @@ const Options = struct {
         }
         if (cli.@"artifacts-dir".len == 0) {
             return error.EmptyOptionValue;
+        }
+        if (cli.@"coverage-plugin") |path| {
+            if (path.len == 0) {
+                return error.EmptyOptionValue;
+            }
         }
         if (positionals.len == 0 or positionals[0].len == 0) {
             return error.MissingScript;
@@ -66,6 +73,7 @@ const Options = struct {
             .config_path = cli.config,
             .script = positionals[0],
             .artifacts_dir = cli.@"artifacts-dir",
+            .coverage_plugin = cli.@"coverage-plugin",
             .timeouts = .{
                 .boot = cli.@"boot-timeout",
                 .console_wait = cli.@"wait-timeout",
@@ -119,10 +127,36 @@ fn run(init: std.process.Init, options: Options) !void {
         return diagnostics.path_error("read config", options.config_path, err);
     };
     var config_parser: config.Parser = .{ .allocator = allocator, .source = profile_source };
-    const profile = config_parser.parse() catch |err| {
-        std.debug.print("{s}:{d}: {t}\n", .{ options.config_path, config_parser.error_line, err });
+    var profile = config_parser.parse() catch |err| {
+        std.debug.print("{s}:{d}: {t}", .{ options.config_path, config_parser.error_line, err });
+        if (err == error.MissingRpc) {
+            std.debug.print(" (QEMU profiles require a $RPC argument)", .{});
+        }
+        std.debug.print("\n", .{});
         return error.Reported;
     };
+
+    const coverage = if (options.coverage_plugin) |plugin| blk: {
+        if (builtin.os.tag != .linux or profile.driver != .qemu) {
+            std.debug.print("--coverage-plugin requires a QEMU profile on a Linux host\n", .{});
+            return error.Reported;
+        }
+        const kernel = profile.symbols.get("kernel") orelse {
+            std.debug.print("{s}: --coverage-plugin requires a kernel ELF in [symbols]\n", .{options.config_path});
+            return error.Reported;
+        };
+        break :blk .{
+            .plugin = cwd.realPathFileAlloc(io, plugin, allocator) catch |err| {
+                return diagnostics.path_error("resolve coverage plugin", plugin, err);
+            },
+            .elf = cwd.realPathFileAlloc(io, kernel, allocator) catch |err| {
+                return diagnostics.path_error("resolve kernel ELF", kernel, err);
+            },
+            .source_root = cwd.realPathFileAlloc(io, "src/kernel", allocator) catch |err| {
+                return diagnostics.path_error("resolve kernel source directory", "src/kernel", err);
+            },
+        };
+    } else null;
 
     if (profile.driver == .hosted and profile.driver.hosted.launch_mode(builtin.os.tag) == null) {
         if (builtin.os.tag == .windows and profile.driver.hosted.os == .linux) {
@@ -135,9 +169,14 @@ fn run(init: std.process.Init, options: Options) !void {
     const source = cwd.readFileAlloc(io, options.script, allocator, .unlimited) catch |err| {
         return diagnostics.path_error("read script", options.script, err);
     };
-    var parser: dsl.Parser = .{ .allocator = allocator, .source = source };
-    const statements = parser.parse() catch |err| {
-        report(options.script, parser.error_location, err, null, null);
+    var vm: lua.VM = .{};
+    defer vm.deinit();
+    vm.compile(allocator, options.script, source) catch |err| {
+        if (vm.error_detail()) |detail| {
+            std.debug.print("{s}\n", .{detail});
+        } else {
+            report(options.script, err, null);
+        }
         return error.Reported;
     };
 
@@ -157,10 +196,34 @@ fn run(init: std.process.Init, options: Options) !void {
     };
     defer dir.deleteTree(io, ".scratch") catch {};
     try init.environ_map.put("TMPDIR", scratch);
+    try init.environ_map.put("NOCOLOR", "1");
 
     switch (profile.driver) {
-        .qemu => try run_backend(qemu.Qemu, init, options, profile, statements, dir, scratch),
-        .hosted => try run_backend(hosted.Hosted, init, options, profile, statements, dir, scratch),
+        .qemu => {
+            const report_name = "lcov.info";
+            if (coverage) |paths| {
+                const output = try std.fs.path.join(allocator, &.{ artifacts, report_name });
+                profile = try profile.with_coverage(allocator, paths.plugin, paths.elf, output, paths.source_root);
+            }
+            run_backend(qemu.Qemu, init, options, profile, &vm, dir, scratch) catch |err| {
+                if (coverage != null) {
+                    std.debug.print("QEMU log: {s}/{s}\n", .{ artifacts, qemu.log_name });
+                }
+                return err;
+            };
+            if (coverage != null) {
+                const size = if (dir.openFile(io, report_name, .{})) |file| blk: {
+                    defer file.close(io);
+                    break :blk file.length(io) catch 0;
+                } else |_| 0;
+                if (size == 0) {
+                    std.debug.print("Coverage report missing or empty. See {s}/{s}\n", .{ artifacts, qemu.log_name });
+                    return error.Reported;
+                }
+                std.debug.print("Coverage: {s}/{s}\n", .{ artifacts, report_name });
+            }
+        },
+        .hosted => try run_backend(hosted.Hosted, init, options, profile, &vm, dir, scratch),
     }
 
     std.debug.print("PASS {s}\n", .{options.script});
@@ -171,51 +234,63 @@ fn run_backend(
     init: std.process.Init,
     options: Options,
     profile: config.Config,
-    statements: []const dsl.Statement,
+    vm: *lua.VM,
     dir: std.Io.Dir,
     scratch: []const u8,
 ) !void {
     const io = init.io;
     const boot_deadline = std.Io.Clock.awake.now(io).toMilliseconds() +| options.timeouts.boot.milliseconds();
     var backend: Backend = undefined;
-    try backend.start(io, init.gpa, init.environ_map, profile, dir, scratch, dsl.uses_lua(statements));
+    try backend.start(io, init.gpa, init.environ_map, profile, dir, scratch);
     defer backend.deinit();
 
     backend.connect(boot_deadline) catch |err| {
-        report(options.script, null, err, backend.error_detail, null);
+        report(options.script, err, backend.error_detail);
         const log_name = if (Backend == qemu.Qemu) qemu.log_name else "console.log";
         print_log_tail(io, dir, log_name);
         return error.Reported;
     };
 
-    const client: ?rpc.Client = if (backend.take_serial()) |socket|
-        .{ .io = io, .allocator = init.gpa, .connection = .{ .socket = socket } }
-    else
-        null;
-    var machine: runner.Runner(Backend) = undefined;
+    var machine: runner.Runner(Backend) = .{
+        .backend = &backend,
+        .allocator = init.gpa,
+        .timeouts = options.timeouts,
+        .output = .{ .io = io, .dir = dir },
+    };
     {
-        machine = .{
-            .backend = &backend,
-            .allocator = init.gpa,
-            .timeouts = options.timeouts,
-            .output = .{ .io = io, .dir = dir },
-            .script_dir = std.fs.path.dirname(options.script) orelse ".",
-            .lua_vm = .{ .client = client },
+        const serial = backend.take_serial() orelse {
+            report(options.script, error.RpcConnectionMissing, null);
+            return error.Reported;
         };
-        defer machine.lua_vm.deinit();
-        machine.run(statements, boot_deadline) catch |err| {
-            if (err != error.Reported) {
-                report(options.script, machine.location, err, machine.lua_vm.error_detail() orelse backend.error_detail, machine.console_pattern);
-                if (Backend == hosted.Hosted) {
-                    print_log_tail(io, dir, "console.log");
-                }
+        vm.client = .{ .io = io, .allocator = init.gpa, .connection = .{ .socket = serial } };
+        defer vm.deinit();
+
+        machine.wait_for_boot(boot_deadline) catch |err| {
+            std.debug.print("{s}: {t} looking for \"{s}\"\n", .{ options.script, err, runner.ready_marker });
+            if (Backend == hosted.Hosted) {
+                print_log_tail(io, dir, "console.log");
             }
+            return error.Reported;
+        };
+
+        // Setup and startup have their own deadline. Script time starts here.
+        const deadline = machine.now() +| options.timeouts.script.milliseconds();
+        const script_dir = std.fs.path.dirname(options.script) orelse ".";
+        vm.execute(&machine, profile.target, script_dir, deadline) catch |err| {
+            report(options.script, err, vm.error_detail() orelse backend.error_detail);
+            if (Backend == hosted.Hosted) {
+                print_log_tail(io, dir, "console.log");
+            }
+            return error.Reported;
+        };
+        machine.check_script(deadline) catch |err| {
+            report(options.script, err, backend.error_detail);
             return error.Reported;
         };
     }
 
     backend.finish() catch |err| {
-        report(options.script, null, err, backend.error_detail, null);
+        report(options.script, err, backend.error_detail);
         if (Backend == hosted.Hosted) {
             print_log_tail(io, dir, "console.log");
         }
@@ -223,7 +298,7 @@ fn run_backend(
     };
 
     machine.check_console() catch |err| {
-        report(options.script, null, err, null, null);
+        report(options.script, err, null);
         return error.Reported;
     };
 }
@@ -273,19 +348,9 @@ fn create_artifacts(io: std.Io, allocator: std.mem.Allocator, root: []const u8) 
     }
 }
 
-fn report(script: []const u8, location: ?dsl.Location, err: anyerror, detail: ?[]const u8, pattern: ?[]const u8) void {
-    if (location) |loc| {
-        std.debug.print("{s}:{d}:{d}: {t}", .{ script, loc.line, loc.column, err });
-    } else {
-        std.debug.print("{s}: {t}", .{ script, err });
-    }
-
-    if (pattern) |needle| {
-        std.debug.print(" looking for \"{f}\"", .{std.zig.fmtString(needle)});
-    }
+fn report(script: []const u8, err: anyerror, detail: ?[]const u8) void {
+    std.debug.print("{s}: {t}\n", .{ script, err });
     if (detail) |message| {
-        std.debug.print(" ({s})", .{message});
+        std.debug.print("{s}\n", .{message});
     }
-
-    std.debug.print("\n", .{});
 }

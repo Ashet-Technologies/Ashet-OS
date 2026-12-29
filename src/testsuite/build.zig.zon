@@ -4,6 +4,7 @@
     .fingerprint = 0x4d60bef2d9c2c5c8,
     .minimum_zig_version = "0.17.1",
     .dependencies = .{
+        .libgif = .{ .path = "../userland/libs/libgif" },
         .args = .{
             .url = "git+https://github.com/ikskuh/zig-args#ad3c89ecdb2979b8b5d52b43b78e79bf51293235",
             .hash = "args-0.0.0-CiLiqmHiAABlN6icC9sZHdp8HVplOXDxuUNz2VUY_K2X",
@@ -18,15 +19,19 @@
         "testsuite.zig",
         "config.zig",
         "diagnostics.zig",
-        "dsl.zig",
+        "input.zig",
         "duration.zig",
         "keymaps.zig",
         "runner.zig",
         "lua.zig",
+        "lua_definitions.zig",
+        "rpc_definitions.lua",
+        "test_definitions.lua",
         "qemu.zig",
         "hosted.zig",
         "image.zig",
         "tests.zig",
+        "coverage",
         "README.md",
     },
 }

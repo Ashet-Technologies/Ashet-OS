@@ -75,12 +75,7 @@ pub fn init(allocator: std.mem.Allocator, index: usize, regs: *volatile virtio.C
             logger.info("- {s}", .{decl});
         }
     }
-    logger.info("legacy: {}", .{regs.version});
 
-    const legacy = regs.isLegacy();
-    if (legacy) {
-        logger.info("network device is using legacy interface!", .{});
-    }
     const device = try allocator.create(Virtio_Net_Device);
     errdefer allocator.destroy(device);
 
@@ -95,9 +90,8 @@ pub fn init(allocator: std.mem.Allocator, index: usize, regs: *volatile virtio.C
 
     while (device.receive_buffers.alloc()) |buffer| {
         buffer.* = undefined;
-        device.receiveq.pushDescriptor(Buffer, buffer, .write, true, true);
+        device.receiveq.submit_descriptor(.device_write, Buffer, buffer);
     }
-    device.receiveq.exec();
 
     return device;
 }
@@ -153,8 +147,7 @@ fn send(driver: *Driver, packet: []u8) bool {
 
     logger.debug("sending {} bytes...", .{buffer.length});
 
-    device.transmitq.pushDescriptorRaw(buffer, @sizeOf(virtio.network.NetHeader) + buffer.length, .read, true, true);
-    device.transmitq.exec();
+    device.transmitq.submit_descriptor_raw(.device_read, buffer, @sizeOf(virtio.network.NetHeader) + buffer.length);
 
     return true;
 }
@@ -173,8 +166,11 @@ fn fetchNic(driver: *Driver) void {
 
 pub fn handleOutgoingData(device: *Virtio_Net_Device) !void {
     var count: usize = 0;
-    while (device.transmitq.singlePollUsed()) |ret| {
-        const buffer = @as(*Buffer, @ptrFromInt(@as(usize, @truncate(device.transmitq.descriptors[ret % queue_size].addr))));
+    while (device.transmitq.try_fetch_used(.retain)) |ret| {
+        const buffer = @as(*Buffer, @ptrFromInt(@as(usize, @truncate(device.transmitq.descriptors[ret.id.index()].addr))));
+
+        device.transmitq.release_descriptor(ret.id);
+
         device.transmit_buffers.free(buffer);
         count += 1;
     }
@@ -186,9 +182,10 @@ pub fn handleOutgoingData(device: *Virtio_Net_Device) !void {
 pub fn handleIncomingData(device: *Virtio_Net_Device) !void {
     const nic = &device.driver.class.network;
 
-    defer device.receiveq.exec();
-    while (device.receiveq.singlePollUsed()) |ret| {
-        const buffer = @as(*Buffer, @ptrFromInt(@as(usize, @truncate(device.receiveq.descriptors[ret % queue_size].addr))));
+    while (device.receiveq.try_fetch_used(.retain)) |ret| {
+        const buffer: *Buffer = @ptrFromInt(@as(usize, @intCast(device.receiveq.descriptors[ret.id.index()].addr)));
+
+        device.receiveq.release_descriptor(ret.id);
 
         if (buffer.header.num_buffers != 1) {
             @panic("large packets with more than one buffer not supported yet!");
@@ -201,9 +198,10 @@ pub fn handleIncomingData(device: *Virtio_Net_Device) !void {
         defer {
             // round and round we go
             buffer.* = undefined;
-            device.receiveq.pushDescriptor(Buffer, buffer, .write, true, true);
+            device.receiveq.submit_descriptor(.device_write, Buffer, buffer);
         }
 
+        // TODO: This should use `ret.len` instead of flat `buffer.data.len`:
         const packet = try nic.allocIncomingPacket(buffer.data.len);
         errdefer nic.freeIncomingPacket(packet);
 

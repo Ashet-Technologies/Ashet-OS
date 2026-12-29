@@ -75,6 +75,8 @@ pub fn build(b: *std.Build) void {
 
     const install_rootfs = b.option(bool, "rootfs", "Installs the rootfs contents as well for hosted targets (default: off)") orelse false;
 
+    const build_test_image = b.option(bool, "test-image", "Builds the image for integration testing (default: off)") orelse false;
+
     const maybe_run_target = b.option(RunTarget, "machine", "Selects which machine to run with the 'run' step");
     const qemu_gui = b.option(QemuDisplayMode, "gui", "Selects GUI mode for QEMU (headless, sdl, gtk)") orelse if (b.graph.host.result.os.tag.isDarwin())
         QemuDisplayMode.cocoa
@@ -131,6 +133,14 @@ pub fn build(b: *std.Build) void {
         }
     }
 
+    const testsuite = b.dependency("testsuite", .{});
+    const install_lua_definitions = b.addInstallDirectory(.{
+        .source_dir = testsuite.namedLazyPath("definitions.lua.d"),
+        .install_dir = .prefix,
+        .install_subdir = "definitions.lua.d",
+    });
+    b.getInstallStep().dependOn(&install_lua_definitions.step);
+
     // Dependencies:
 
     const debugfilter_dep = b.dependency("debugfilter", .{});
@@ -148,6 +158,10 @@ pub fn build(b: *std.Build) void {
             .machine = machine,
             .@"optimize-kernel" = optimize_kernel,
             .@"optimize-apps" = optimize_apps,
+            .@"init-app" = if (build_test_image)
+                "remote-rpc.ashex"
+            else
+                "default-init.ashex",
         });
         os_deps.set(machine, machine_os_dep);
 
@@ -244,7 +258,7 @@ pub fn build(b: *std.Build) void {
         };
 
         const apps: []const AppDef = &.{
-            .{ .name = "init.ashex", .exe = get_named_file(os_files, "apps/init.elf") },
+            .{ .name = "default-init.ashex", .exe = get_named_file(os_files, "apps/default-init.elf") },
             .{ .name = "hello-world.ashex", .exe = get_named_file(os_files, "apps/hello-world.elf") },
             .{ .name = "mtg-counter.ashex", .exe = get_named_file(os_files, "apps/mtg-counter.elf") },
             .{ .name = "hello-fb.ashex", .exe = get_named_file(os_files, "apps/hello-fb.elf") },
@@ -571,7 +585,9 @@ const machine_info_map = std.EnumArray(RunTarget, MachineStartupConfig).init(.{
 });
 
 const generic_qemu_flags = [_][]const u8{
-    "-no-reboot", "-no-shutdown",
+    "-no-reboot",
+    "-no-shutdown",
+    "-global", "virtio-mmio.force-legacy=false", // disable forced legacy virtio for all devices and platforms
     "-chardev", "stdio,id=os-monitor,logfile=zig-out/serial.log,signal=on", // "signal=on" is required to allow ctrl-c
     "-serial",  "chardev:os-monitor",
     "-s",

@@ -28,7 +28,7 @@ pub fn init(base: usize, id: serial.SerialPortID, name: []const u8) PL011 {
     return .{
         .driver = .{
             .name = name,
-            .class = .{ .serial_device = .{
+            .class = .{ .serial = .{
                 .id = id,
                 .read_ready = read_ready,
                 .write_ready = write_ready,

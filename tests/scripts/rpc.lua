@@ -1,8 +1,10 @@
+test.wait "remote-rpc listening on COM2"
+
 local expected = { "hello from Lua", "42" }
 local calls = 0
 local last_time
 
-function check_rpc(message)
+local function check_rpc(message)
     calls = calls + 1
     assert(type(message) == "string" and message == expected[calls])
     local now = ashet.clock.monotonic().value
@@ -16,7 +18,34 @@ local function fails_with(expected, action)
     assert(not ok and message:find(expected, 1, true), tostring(message))
 end
 
-function check_buffers()
+local function check_arguments()
+    local fs = ashet.fs
+    assert(fs.find_filesystem { name = "SYS" } == fs.find_filesystem("SYS"))
+    assert(fs.find_filesystem({}) == fs.find_filesystem(""))
+
+    local video = ashet.video
+    local outputs = video.enumerate(nil)
+    assert(video.enumerate({}) == outputs)
+    assert(video.enumerate { ids = {} } == outputs)
+    assert(video.enumerate { ptr = 0, len = 0 } == outputs)
+    fails_with("ExpectedInteger", function() video.enumerate { ids = { true } } end)
+    ashet.random.get_soft_random({})
+
+    local size = { width = 8, height = 8 }
+    local create_framebuffer = ashet.draw.create_memory_framebuffer
+    ashet.resources.release(create_framebuffer(size))
+    ashet.resources.release(create_framebuffer(ashet.Size(size)))
+    ashet.resources.release(create_framebuffer { size = size })
+
+    local system = ashet.FileSystemId.system
+    local directory = fs.OpenDrive.schedule { path = "apps", fs_id = system }.await()
+    ashet.resources.release(directory)
+    fails_with("missing named argument 'path'", function() fs.OpenDrive { fs_id = system } end)
+    fails_with("unknown named argument 'extra'", function() fs.OpenDrive { fs_id = system, path = "apps", extra = true } end)
+    fails_with("argument 'path': ExpectedTable", function() fs.OpenDrive { fs_id = system, path = 3 } end)
+end
+
+local function check_buffers()
     local point = rpc.Buffer(ashet.Point)
     assert(point.x == 0 and point.y == 0)
     point.x = -123
@@ -82,10 +111,10 @@ function check_buffers()
     assert(ashet.fs.find_filesystem(rpc.slice(bytes, 2, 4)) == ashet.fs.find_filesystem("SYS"))
     fails_with("WrongBufferType", function() ashet.fs.find_filesystem(rpc.Buffer(rpc.i8, 3)) end)
 
-    local ids = rpc.Buffer(ashet.VideoOutputID, 1)
-    ids[1] = enum.from_value(ashet.VideoOutputID, 255)
+    local ids = rpc.Buffer(ashet.video.VideoOutputID, 1)
+    ids[1] = enum.from_value(ashet.video.VideoOutputID, 255)
     assert(ashet.video.enumerate(ids) == 1)
-    assert(ids[1] == ashet.VideoOutputID.primary)
+    assert(ids[1] == ashet.video.VideoOutputID.primary)
 
     local notify = enum.from_value(ashet.gui.WidgetNotifyID, 0)
     local params = rpc.Buffer(rpc.usize, 5)
@@ -101,7 +130,7 @@ function check_buffers()
     assert(rpc.read(large, #pattern) == pattern)
 end
 
-function check_buffer_arcs()
+local function check_buffer_arcs()
     local serial = ashet.io.serial
     local port = serial.open(enum.from_value(serial.SerialPortID, 0))
     local buffer = rpc.Buffer(rpc.u8, 8)
@@ -119,3 +148,9 @@ function check_buffer_arcs()
     assert(done.await() == 4)
     rpc.free(bytes)
 end
+
+check_rpc("hello from Lua")
+check_rpc("42")
+check_arguments()
+check_buffers()
+check_buffer_arcs()

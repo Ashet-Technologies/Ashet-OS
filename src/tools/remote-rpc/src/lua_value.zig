@@ -387,12 +387,33 @@ pub fn read_wire(comptime T: type, state: State, index: c_int) !wire.Wire_Type(T
             if (@typeInfo(T) == .optional and lua.lua_isnoneornil(state, index)) {
                 return std.mem.zeroes(wire.Wire_Type(T));
             }
+            if (wire.Wire_Type(T) == wire.Slice and is_empty_table(state, index)) {
+                // A zero address represents nil for an optional slice. An
+                // aligned nonzero address represents a present empty slice.
+                const address = if (@typeInfo(T) == .optional) address: {
+                    const pointer = @typeInfo(std.meta.Child(T)).pointer;
+                    break :address pointer.attrs.@"align" orelse @alignOf(pointer.child);
+                } else 0;
+                return .{ .address = address, .count = 0 };
+            }
             const value = try read(wire.Wire_Type(T), state, index);
             _ = try wire.to_abi(T, value);
             return value;
         },
         else => return read(T, state, index),
     }
+}
+
+fn is_empty_table(state: State, index: c_int) bool {
+    if (!lua.lua_istable(state, index))
+        return false;
+    const table = lua.lua_absindex(state, index);
+    lua.luaL_checkstack(state, 2, null);
+    lua.lua_pushnil(state);
+    if (lua.lua_next(state, table) == 0)
+        return true;
+    lua.lua_pop(state, 2);
+    return false;
 }
 
 /// Pushes a projected wire result using the logical ABI type's null convention.

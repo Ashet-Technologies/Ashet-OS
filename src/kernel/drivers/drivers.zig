@@ -1,4 +1,5 @@
 const std = @import("std");
+const astd = @import("ashet-std");
 const ashet = @import("../main.zig");
 const logger = std.log.scoped(.drivers);
 const builtin = @import("builtin");
@@ -20,6 +21,7 @@ pub const serial = struct {
     pub const RP2xxx = @import("serial/RP2xxx.zig");
     pub const Host_TCP_Serial = @import("serial/Host_TCP_Serial.zig");
     pub const Dummy_Serial = @import("serial/Dummy_Serial.zig");
+    pub const Virtio_Console_Device = @import("serial/Virtio_Console_Device.zig");
 };
 
 pub const timer = struct {
@@ -46,7 +48,7 @@ pub const video = struct {
     pub const VESA_BIOS_Extension = @import("video/VESA_BIOS_Extension.zig");
     pub const VGA = @import("video/VGA.zig");
     pub const Virtual_Video_Output = @import("video/Virtual_Video_Output.zig");
-    pub const Host_VNC_Output = @import("video/Host_VNC_Output.zig");
+    pub const Externally_Managed_Output = @import("video/Externally_Managed_Output.zig");
     pub const Host_SDL_Output = @import("video/Host_SDL_Output.zig");
     pub const Host_SHM_Output = @import("video/Host_SHM_Output.zig");
     pub const Host_TCP_Output = @import("video/Host_TCP_Output.zig");
@@ -56,6 +58,8 @@ pub const video = struct {
     pub const Multiboot_Framebuffer = @import("video/Multiboot_Framebuffer.zig");
     pub const Memory_Mapped_Framebuffer = @import("video/Memory_Mapped_Framebuffer.zig");
     pub const Ashet_Framebuffer = @import("video/Ashet_Framebuffer.zig");
+
+    pub const AVAPv1_Framebuffer = @import("video/AVAPv1_Framebuffer.zig");
 };
 
 pub const network = struct {
@@ -74,6 +78,7 @@ pub const input = struct {
 
     pub const Host_VNC_Input = @import("input/Host_VNC_Input.zig");
     pub const Host_SDL_Input = @import("input/Host_SDL_Input.zig");
+    pub const Host_EvDev_Input = @import("input/Host_EvDev_Input.zig");
     pub const Host_TCP_Input = @import("input/Host_TCP_Input.zig");
 
     pub const Generic_PS2_Device = @import("input/Generic_PS2_Device.zig");
@@ -220,7 +225,6 @@ pub const DriverClass = enum {
     network,
     filesystem,
     i2c_device,
-    serial_device,
 };
 
 pub const DriverInterface = union(DriverClass) {
@@ -229,11 +233,10 @@ pub const DriverInterface = union(DriverClass) {
     video: VideoDevice,
     sound: SoundDevice,
     input: InputDevice,
-    serial: SerialPort,
+    serial: Serial_Device,
     network: NetworkInterface,
     filesystem: FileSystemDriver,
     i2c_device: I2C_Device,
-    serial_device: Serial_Device,
 };
 
 pub fn resolveDriver(comptime class: DriverClass, ptr: *ResolvedDriverInterface(class)) *Driver {
@@ -414,16 +417,6 @@ pub const FileSystemDriver = struct {
     };
 };
 
-pub const SerialPort = struct {
-    pub const WriteMode = enum { blocking, only_fifo };
-
-    writeFn: *const fn (*Driver, msg: []const u8, mode: WriteMode) usize,
-
-    pub fn poll(idev: *SerialPort, msg: []const u8, mode: WriteMode) void {
-        idev.writeFn(resolveDriver(.serial, idev), msg, mode);
-    }
-};
-
 pub const NetworkInterface = ashet.network.NetworkInterface;
 
 const virtio = @import("virtio");
@@ -469,6 +462,9 @@ pub fn scanVirtioDevices(allocator: std.mem.Allocator, comptime cfg: VirtIoConfi
             },
             .block => installVirtioDriver(block.Virtio_Block_Device, allocator, index, regs) catch |err| {
                 logger.err("failed to initialize block @ 0x{X:0>8}: {s}", .{ @intFromPtr(regs), @errorName(err) });
+            },
+            .console => _ = serial.Virtio_Console_Device.init(allocator, index, regs) catch |err| {
+                logger.err("failed to initialize console @ 0x{X:0>8}: {s}", .{ @intFromPtr(regs), @errorName(err) });
             },
             else => logger.warn("Found unsupported virtio device: {s}", .{@tagName(regs.device_id)}),
         }
@@ -521,3 +517,38 @@ pub const propio = struct {
         }
     };
 };
+
+const TickList = astd.DoublyLinkedList(void, .{
+    .tag = struct {},
+});
+
+pub const Tick = struct {
+    pub const Callback = fn (tick: *Tick) void;
+
+    callback: *const Callback,
+    node: TickList.Node = .{ .data = {} },
+
+    pub fn init(callback: *const Callback) Tick {
+        return .{ .callback = callback };
+    }
+
+    pub fn invoke(t: *Tick) void {
+        t.callback(t);
+    }
+};
+
+var registered_ticks: TickList = .empty;
+
+/// Globally ticks all registered drivers.
+pub fn tick() void {
+    var iter = registered_ticks.first;
+    while (iter) |node| : (iter = node.next) {
+        const item: *Tick = @fieldParentPtr("node", node);
+        item.invoke();
+    }
+}
+
+/// Registers a global ticker item which is regularly invoked
+pub fn register_tick(item: *Tick) void {
+    registered_ticks.append(&item.node);
+}

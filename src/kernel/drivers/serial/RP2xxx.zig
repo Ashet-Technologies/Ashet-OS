@@ -26,7 +26,9 @@ pub fn init(comptime clock_config: hal.clocks.config.Global, id: hal.uart.UART, 
             },
             .class = .{
                 .serial = .{
-                    .writeFn = writeSome,
+                    .id = ashet.io.serial.allocate_device_id(),
+                    .write_ready = write_ready,
+                    .read_ready = read_ready,
                 },
             },
         },
@@ -38,17 +40,30 @@ fn instance(dri: *Driver) *RP2xxx {
     return @fieldParentPtr("driver", dri);
 }
 
-fn writeSome(dri: *Driver, msg: []const u8, mode: WriteMode) usize {
+fn read_ready(dri: *Driver, buffer: []u8) ashet.io.serial.Device.Read_Result {
     const dev = instance(dri);
 
-    switch (mode) {
-        .blocking => _ = dev.device.write_blocking(msg, .no_deadline) catch @panic("failed to write uart"),
+    for (buffer, 0..) |*char, i| {
+        const maybe_chr = dev.device.read_word() catch |err| return switch (err) {
+            error.OverrunError => .{ i, .overrun_error },
+            error.BreakError => .{ i, .break_detected },
+            error.ParityError => .{ i, .parity_error },
+            error.FramingError => .{ i, .framing_error },
+            error.Timeout => unreachable,
+        };
 
-        .only_fifo => for (msg, 0..) |char, i| {
-            if (!dev.device.is_writeable())
-                return i;
-            _ = dev.device.write_blocking(&.{char}, .no_deadline) catch @panic("failed to write uart");
-        },
+        char.* = maybe_chr orelse return .{ i, .none };
+    }
+    return .{ buffer.len, .none };
+}
+
+fn write_ready(dri: *Driver, msg: []const u8) usize {
+    const dev = instance(dri);
+
+    for (msg, 0..) |char, i| {
+        if (!dev.device.is_writeable())
+            return i;
+        _ = dev.device.write_blocking(&.{char}, .no_deadline) catch @panic("failed to write uart");
     }
 
     return msg.len;

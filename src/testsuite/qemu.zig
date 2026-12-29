@@ -5,7 +5,7 @@ const abi = @import("ashet-abi");
 const zqmp = @import("zqmp");
 const config = @import("config.zig");
 const diagnostics = @import("diagnostics.zig");
-const dsl = @import("dsl.zig");
+const guest_input = @import("input.zig");
 const image = @import("image.zig");
 
 const Io = std.Io;
@@ -57,7 +57,6 @@ pub const Qemu = struct {
         profile: config.Config,
         run_dir: Io.Dir,
         scratch_path: []const u8,
-        enable_rpc: bool,
     ) !void {
         const console = run_dir.createFile(io, "console.log", .{ .read = true }) catch |err| {
             return diagnostics.path_error("create console log", "console.log", err);
@@ -78,18 +77,19 @@ pub const Qemu = struct {
         // Bind before launch so QEMU can connect as soon as its devices start.
         var syslog = try listen(io, allocator, socket_dir, "syslog");
         errdefer syslog.server.deinit(io);
-        defer allocator.free(syslog.descriptor);
+        defer allocator.free(syslog.path);
 
         var qmp = try listen(io, allocator, socket_dir, "qmp");
         errdefer qmp.server.deinit(io);
-        defer allocator.free(qmp.descriptor);
+        defer allocator.free(qmp.path);
 
-        var serial = if (enable_rpc and profile.has_rpc) try listen(io, allocator, socket_dir, "rpc") else null;
-        errdefer if (serial) |*listener| listener.server.deinit(io);
-        defer if (serial) |listener| allocator.free(listener.descriptor);
+        var serial = try listen(io, allocator, socket_dir, "rpc");
+        errdefer serial.server.deinit(io);
+        defer allocator.free(serial.path);
 
-        const args = try profile.argv(allocator, syslog.descriptor, qmp.descriptor, if (serial) |listener| listener.descriptor else null);
-        defer allocator.free(args);
+        var args_arena = std.heap.ArenaAllocator.init(allocator);
+        defer args_arena.deinit();
+        const args = try profile.argv(args_arena.allocator(), syslog.path, qmp.path, serial.path);
 
         const child = std.process.spawn(io, .{
             .argv = args,
@@ -110,7 +110,7 @@ pub const Qemu = struct {
             .socket_dir = socket_dir,
             .syslog_listener = syslog.server,
             .qmp_listener = qmp.server,
-            .serial_listener = if (serial) |listener| listener.server else null,
+            .serial_listener = serial.server,
             .child = child,
         };
     }
@@ -178,9 +178,7 @@ pub const Qemu = struct {
 
         try self.timed(self.command_deadline(deadline), error.QmpTimeout, read_greeting, .{self});
         try self.request(.qmp_capabilities, .{}, deadline);
-        if (self.serial_listener) |*listener| {
-            try self.timed(deadline, error.RpcConnectTimeout, accept, .{ self, listener, &self.serial });
-        }
+        try self.timed(deadline, error.RpcConnectTimeout, accept, .{ self, &self.serial_listener.?, &self.serial });
     }
 
     /// Transfers ownership of the connected serial stream to the RPC client.
@@ -201,7 +199,7 @@ pub const Qemu = struct {
         try self.request(.@"query-status", .{}, deadline);
     }
 
-    pub fn motion(self: *Qemu, delta: dsl.Delta, deadline: i64) !void {
+    pub fn motion(self: *Qemu, delta: guest_input.Delta, deadline: i64) !void {
         var storage: [2]Input = undefined;
         var events: std.ArrayList(Input) = .initBuffer(&storage);
 
@@ -215,7 +213,7 @@ pub const Qemu = struct {
         try self.input(events.items, deadline);
     }
 
-    pub fn button(self: *Qemu, name: dsl.Button, down: bool, deadline: i64) !void {
+    pub fn button(self: *Qemu, name: guest_input.Button, down: bool, deadline: i64) !void {
         const code = switch (name) {
             .left => QButton.left,
             .middle => QButton.middle,
@@ -225,7 +223,7 @@ pub const Qemu = struct {
         try self.input(&.{button_event(code, down)}, deadline);
     }
 
-    pub fn wheel(self: *Qemu, delta: dsl.Delta, deadline: i64) !void {
+    pub fn wheel(self: *Qemu, delta: guest_input.Delta, deadline: i64) !void {
         var storage: [2]Input = undefined;
         var events: std.ArrayList(Input) = .initBuffer(&storage);
 
@@ -291,7 +289,7 @@ pub const Qemu = struct {
         };
         errdefer allocator.free(bytes);
 
-        return .{ .frame = .{ .rgb = try image.Rgb.from_ppm(bytes) }, .storage = bytes };
+        return .{ .frame = try image.from_ppm(bytes), .storage = bytes };
     }
 
     fn input(self: *Qemu, events: []const Input, deadline: i64) !void {
@@ -445,21 +443,18 @@ pub const Qemu = struct {
 
 const Listener = struct {
     server: net.Server,
-    descriptor: []const u8,
+    path: []const u8,
 };
 
 fn listen(io: Io, allocator: std.mem.Allocator, dir: []const u8, name: []const u8) !Listener {
     const path = try std.fs.path.join(allocator, &.{ dir, name });
-    defer allocator.free(path);
+    errdefer allocator.free(path);
 
     const address = try net.UnixAddress.init(path);
-    const descriptor = try std.fmt.allocPrint(allocator, "unix:{s},server=off", .{path});
-    errdefer allocator.free(descriptor);
-
     const server = address.listen(io, .{}) catch |err| {
         return diagnostics.path_error("bind QEMU socket", path, err);
     };
-    return .{ .server = server, .descriptor = descriptor };
+    return .{ .server = server, .path = path };
 }
 
 fn create_socket_directory(io: Io, allocator: std.mem.Allocator) ![]const u8 {

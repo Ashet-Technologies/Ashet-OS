@@ -34,11 +34,25 @@ interpreter to register. Names and capitalization come from the ABI. [ashet.abi]
 | `enum IP_Type` in `network`    | `ashet.network.IP_Type` holds the named values `ipv4` and `ipv6`.                          |
 | `struct Point`                 | `ashet.Point` constructs a typed value from a table with `x` and `y` fields.                |
 
-Pass `in` fields as positional arguments in declaration order. Each `out`
-field becomes a Lua return value in declaration order. Entries with no
+Pass `in` fields as positional arguments in declaration order or use a table
+keyed by their ABI names. Both forms work for syscalls, direct ARC calls, and
+ARC `.schedule` calls. Named tables must include every non-nullable input.
+Each `out` field becomes a Lua return value in declaration order. Entries with no
 outputs return no values. Type declarations determine how values are
 encoded and decoded. Wrap a call in `pcall` to catch argument, kernel, or
 transport errors. Calls that accept callbacks report `unsupported`.
+
+```lua
+local system = ashet.fs.find_filesystem { name = "SYS" }
+local directory = ashet.fs.OpenDrive { fs_id = system, path = "apps/desktop" }
+local desktop = ashet.process.Spawn { dir = directory, path = "classic.ashex", argv = {} }
+```
+
+When a call has one argument that can itself be a table, the named form wraps
+it under its ABI argument name as the table's sole key. For example,
+`ashet.draw.create_memory_framebuffer { size = { width = 8, height = 8 } }`
+passes a named argument. The positional table has `width` and `height` at the
+outer level, and the typed form takes `ashet.Size { width = 8, height = 8 }`.
 
 #### Value representation
 
@@ -52,8 +66,10 @@ transport errors. Calls that accept callbacks report `unsupported`.
   Each element uses its guest ABI layout. Any addresses inside an element
   still refer to guest memory.
 - Slice arguments and results use `{ptr = p, len = n}`. The length is in elements.
-  Pointer arguments refer to guest memory, which must stay valid until an ARC
-  completes.
+  Pass `{}` for a slice argument with zero elements. Nullable slice arguments
+  also accept `nil`. Pass `nil` positionally when omitting a call's sole slice
+  argument. Pointer arguments refer to guest memory, which must stay valid
+  until an ARC completes.
 - Byte arrays are binary strings, and other arrays use 1-based tables.
 
 #### Structs, unions, and bitstructs

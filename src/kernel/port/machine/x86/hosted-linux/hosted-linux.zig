@@ -24,12 +24,19 @@ pub const machine_config = ashet.ports.MachineConfig{
         .ensure_accessible_slice = mprotect.ensure_accessible_slice,
     },
     .initialize = initialize,
-    .early_initialize = null,
+    .early_initialize = early_initialize,
     .debug_write = hosted.debug_write,
     .get_linear_memory_region = hosted.get_linear_memory_region,
     .get_tick_count_ms = hosted.get_tick_count_ms,
     .halt = null,
 };
+
+fn early_initialize() void {
+    const no_color_flag = ashet.platform.hosted.process_init.environ_map.get("NOCOLOR");
+    if (no_color_flag != null) {
+        ashet.Debug.ansi = false;
+    }
+}
 
 fn initialize() !void {
     {

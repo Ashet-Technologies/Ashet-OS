@@ -1,0 +1,10 @@
+{
+    "runtime.version": "Lua 5.4",
+    "workspace.library": ["./zig-out/definitions.lua.d"],
+    "diagnostics.groupSeverity": {
+        "type-check": "Warning"
+    },
+    "diagnostics.groupFileStatus": {
+        "type-check": "Opened"
+    }
+}

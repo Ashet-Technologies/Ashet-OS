@@ -18,36 +18,99 @@ test_qemu_bin := join(ZIG_LOCAL_PKG_DIR, "ashet_qemu-11.1.4-b0rKmGV6ACE9FhdziE8r
 [linux]
 test_qemu_bin := join(ZIG_LOCAL_PKG_DIR, "ashet_qemu-11.1.4-b0rKmGV6ACE9FhdziE8r4ebtuOoDjiGTqAvXjQsEW4kI", "x86_64-linux")
 
+# Builds the regular kernel images.
 build:
     {{zig}} build {{default_params}} --summary none -Doptimize-kernel={{optimize_kernel}} -Doptimize-apps={{optimize_apps}} rv32-qemu-virt
     {{zig}} build {{default_params}} --summary none -Doptimize-kernel={{optimize_kernel}} -Doptimize-apps={{optimize_apps}}
 
-# Build the OS images and run the smoke test for every config.
-[env("PATH", test_qemu_bin + PATH_VAR_SEP + env("PATH"))]
-test: build
-    {{zig}} build {{default_params}} --build-file src/tools/remote-rpc/build.zig test
-    {{zig}} build {{default_params}}            \
-        --build-file src/testsuite/build.zig    \
-        --prefix zig-out                        \
-        test install
+# Builds the kernel images with the remote-rpc as init process.
+build-test-image:
+    {{zig}} build {{default_params}} --summary none -Doptimize-kernel={{optimize_kernel}} -Doptimize-apps={{optimize_apps}} -Dtest-image
 
-    # TODO: ./zig-out/bin/testsuite --config tests/configs/arm-ashet-hc.ini       tests/scripts/bios.smoke
-    ./zig-out/bin/testsuite --config tests/configs/arm-ashet-vhc.ini       tests/scripts/bios.smoke
-    # TODO: ./zig-out/bin/testsuite --config tests/configs/rv32-ashet-base.ini    tests/scripts/bios.smoke
-    ./zig-out/bin/testsuite --config tests/configs/rv32-qemu-virt.ini      tests/scripts/bios.smoke
-    ./zig-out/bin/testsuite --config tests/configs/x86-hosted-linux.ini    tests/scripts/bios.smoke
-    ./zig-out/bin/testsuite --config tests/configs/x86-hosted-windows.ini  tests/scripts/bios.smoke
-    ./zig-out/bin/testsuite --config tests/configs/x86-pc-generic-bios.ini tests/scripts/bios.smoke
-    ./zig-out/bin/testsuite --config tests/configs/x86-pc-generic-uefi.ini tests/scripts/bios.smoke
+# Builds the testsuite and runs the RPC unit tests.
+build-testsuite:
+    {{zig}} build {{default_params}} --build-file src/tools/remote-rpc/build.zig test
+    {{zig}} build {{default_params}} --build-file src/testsuite/build.zig --prefix zig-out install test
+
+run-avap-simulation:
+    {{zig}} build {{default_params}} --summary none -Doptimize-kernel={{optimize_kernel}} -Doptimize-apps={{optimize_apps}} tools x86-hosted-linux
+
+    zig-out/bin/debug-filter --elf kernel=./zig-out/x86-hosted-linux/kernel.elf \
+        ./zig-out/x86-hosted-linux/kernel.elf \
+        "drive;zig-out/x86-hosted-linux/disk.img" \
+        "video;avap-v1;640;400;/dev/serial/by-id/usb-Ashet_Technologies_Fast_Bridge_AT-FB-00001-if00-port0"  \
+        "input;evdev;/dev/input/event24" \
+        "input;evdev;/dev/input/event7"
+
+run machine:
+    {{zig}} build {{default_params}} --summary none -Doptimize-kernel={{optimize_kernel}} -Doptimize-apps={{optimize_apps}} -Dmachine={{machine}} tools run
+
+
+# Build the OS images and run the smoke test for every config.
+test: build-test-image build-testsuite \
+    (run-testsuite-full "tests/scripts/video.lua") \
+    (run-testsuite-full "tests/scripts/bios.lua")
+    ./zig-out/bin/testsuite --config tests/configs/x86-hosted-linux.ini    tests/scripts/rpc.lua
+    ./zig-out/bin/testsuite --config tests/configs/x86-hosted-windows.ini  tests/scripts/rpc.lua
+    ./zig-out/bin/testsuite --config tests/configs/x86-pc-generic-bios.ini tests/scripts/rpc.lua
+    ./zig-out/bin/testsuite --config tests/configs/x86-pc-generic-uefi.ini tests/scripts/rpc.lua
+
+
+[private]
+[env("PATH", test_qemu_bin + PATH_VAR_SEP + env("PATH"))]
+run-testsuite-full script: build-test-image build-testsuite
+    # TODO: ./zig-out/bin/testsuite --config tests/configs/arm-ashet-hc.ini       {{quote(script)}}
+    ./zig-out/bin/testsuite --config tests/configs/arm-ashet-vhc.ini       {{quote(script)}}
+    # TODO: ./zig-out/bin/testsuite --config tests/configs/rv32-ashet-base.ini    {{quote(script)}}
+    ./zig-out/bin/testsuite --config tests/configs/rv32-qemu-virt.ini      {{quote(script)}}
+    ./zig-out/bin/testsuite --config tests/configs/x86-hosted-linux.ini    {{quote(script)}}
+    ./zig-out/bin/testsuite --config tests/configs/x86-hosted-windows.ini  {{quote(script)}}
+    ./zig-out/bin/testsuite --config tests/configs/x86-pc-generic-bios.ini {{quote(script)}}
+    ./zig-out/bin/testsuite --config tests/configs/x86-pc-generic-uefi.ini {{quote(script)}}
     
-    ./zig-out/bin/testsuite --config tests/configs/x86-hosted-linux.ini    tests/scripts/rpc.smoke
-    ./zig-out/bin/testsuite --config tests/configs/x86-hosted-windows.ini  tests/scripts/rpc.smoke
-    ./zig-out/bin/testsuite --config tests/configs/x86-pc-generic-bios.ini tests/scripts/rpc.smoke
-    ./zig-out/bin/testsuite --config tests/configs/x86-pc-generic-uefi.ini tests/scripts/rpc.smoke
+
+# [env("PATH", test_qemu_bin + PATH_VAR_SEP + env("PATH"))]
+test-rv32:
+    {{zig}} build {{default_params}} --summary none -Doptimize-kernel={{optimize_kernel}} -Doptimize-apps={{optimize_apps}} -Dtest-image rv32-qemu-virt
+    {{zig}} build {{default_params}} --build-file src/testsuite/build.zig --prefix zig-out install test
+    
+    rm -rf zig-out/testsuite-runs/*
+
+    # ./zig-out/bin/testsuite --config tests/configs/rv32-qemu-virt.ini      tests/scripts/bios.smoke
+    ./zig-out/bin/testsuite \
+        --config tests/configs/rv32-qemu-virt.ini \
+        --coverage-plugin zig-out/lib/libashet-coverage.so \
+        tests/scripts/video.smoke
+
+    # ./zig-out/bin/debug-filter --elf kernel=./zig-out/rv32-qemu-virt/kernel.elf \
+        qemu-system-riscv32 \
+            -machine virt \
+            -cpu rv32 \
+            -m 32M \
+            -bios none \
+            -no-reboot \
+            -no-shutdown \
+            -snapshot \
+            -d guest_errors,int \
+            -display gtk,show-tabs=on \
+            -global virtio-mmio.force-legacy=false \
+            -device virtio-gpu-device,id=screen,xres=640,yres=400 \
+            -device virtio-keyboard-device \
+            -device virtio-mouse-device \
+            -netdev user,id=hostnet \
+            -device virtio-net-device,netdev=hostnet,mac=52:54:00:12:34:56 \
+            -drive if=pflash,index=0,format=raw,file=zig-out/rv32-qemu-virt/kernel.bin \
+            -drive if=pflash,index=1,format=raw,file=zig-out/rv32-qemu-virt/disk.img \
+            -chardev vc,id=com1 \
+            -chardev vc,id=com2 \
+            -serial stdio \
+            -device virtio-serial-device,max_ports=2 \
+            -device virtconsole,nr=0,name=console,chardev=com1 \
+            -device virtserialport,nr=1,name=rpc_port,chardev=com2
 
 [working-directory: 'src/kernel']
 build-kernel:
-    {{zig}} build {{default_params}} -Dmachine=arm-ashet-hc -Dno-emit-bin
+    {{zig}} build {{default_params}} -Dmachine=x86-hosted-linux -Dno-emit-bin
 
     {{zig}} build {{default_params}} -Dmachine=arm-ashet-hc
     {{zig}} build {{default_params}} -Dmachine=arm-ashet-vhc

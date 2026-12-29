@@ -1,6 +1,8 @@
 const std = @import("std");
 
-const mmio = @import("../../../../main.zig").utils.mmio.mmioRegister;
+const ashet = @import("../../../../main.zig");
+const mmio = ashet.utils.mmio.mmioRegister;
+const Color = ashet.abi.Color;
 
 // 0x40000000 - 0x4003DFFF   Framebuffer
 // 0x40040000 - 0x40040FFF   Video Control
@@ -12,7 +14,7 @@ const mmio = @import("../../../../main.zig").utils.mmio.mmioRegister;
 // 0x40046000 - 0x40046FFF   Block Device 0
 // 0x40047000 - 0x40047FFF   Block Device 1
 
-pub const video_framebuffer: *align(4096) volatile [256_000]u8 = @ptrFromInt(0x40000000);
+pub const video_framebuffer: *align(4096) volatile [256_000]Color = @ptrFromInt(0x40000000);
 
 pub const video_control: *volatile VideoControl = @ptrFromInt(0x40040000);
 

@@ -97,7 +97,7 @@ jobs:
             --config        "tests/configs/$RUN_TARGET.ini" \
             --artifacts-dir zig-out/smoke-test \
             --boot-timeout  20s \
-            tests/scripts/bios.smoke
+            tests/scripts/bios.lua
 
       - name: Run RPC smoke script
         if: matrix.platform.rpc
@@ -108,7 +108,7 @@ jobs:
             --config        "tests/configs/$RUN_TARGET.ini" \
             --artifacts-dir zig-out/smoke-test \
             --boot-timeout  20s \
-            tests/scripts/rpc.smoke
+            tests/scripts/rpc.lua
 
       - name: Upload smoke test artifacts
         if: always()
@@ -166,7 +166,7 @@ jobs:
             --config tests/configs/x86-hosted-windows.ini `
             --artifacts-dir zig-out/smoke-test `
             --boot-timeout 20s `
-            tests/scripts/bios.smoke
+            tests/scripts/bios.lua
 
       - name: Run Windows RPC smoke script
         run: |
@@ -174,7 +174,7 @@ jobs:
             --config tests/configs/x86-hosted-windows.ini `
             --artifacts-dir zig-out/smoke-test `
             --boot-timeout 20s `
-            tests/scripts/rpc.smoke
+            tests/scripts/rpc.lua
 
       - name: Upload smoke test artifacts
         if: always()

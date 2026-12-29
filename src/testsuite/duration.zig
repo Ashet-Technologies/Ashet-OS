@@ -14,6 +14,19 @@ pub const Duration = enum(u32) {
         return @backingInt(self);
     }
 
+    /// Parses a duration-shaped argument, leaving other strings for console matching.
+    pub fn parse_literal(text: []const u8) error{InvalidDuration}!?Duration {
+        if (!std.mem.endsWith(u8, text, "s"))
+            return null;
+
+        const suffix_len: usize = if (std.mem.endsWith(u8, text, "ms")) 2 else 1;
+        const digits = text[0 .. text.len - suffix_len];
+        if (digits.len == 0 or std.mem.indexOfNone(u8, digits, "0123456789") != null)
+            return null;
+
+        return try parse(text);
+    }
+
     pub fn parse(text: []const u8) error{InvalidDuration}!Duration {
         if (!std.mem.endsWith(u8, text, "s")) {
             return error.InvalidDuration;

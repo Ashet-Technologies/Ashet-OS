@@ -5,7 +5,7 @@ const agp_swrast = @import("agp-swrast");
 
 const widgets_draw = @import("widgets-draw");
 
-const gif = @import("gif.zig");
+const gif = @import("libgif");
 
 const Color = agp.Color;
 const Rectangle = abi.Rectangle;
@@ -307,7 +307,7 @@ pub fn write_agp(
     }
 
     // Writeout image:
-    try gif.write_to_file_path(io, std.Io.Dir.cwd(), path, width, height, &pixel_buffer);
+    try gif.write_to_file_path(.cwd(), io, path, width, height, &pixel_buffer);
 }
 
 const Backend = struct {

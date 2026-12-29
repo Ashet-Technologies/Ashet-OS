@@ -1,17 +1,16 @@
-//! Executes parsed scripts against a backend that supplies the clock, console
-//! log, and input and capture operations.
+//! Provides test operations backed by the guest clock, console, input, and video.
 
 const std = @import("std");
 const abi = @import("ashet-abi");
-const dsl = @import("dsl.zig");
+const input = @import("input.zig");
 const duration = @import("duration.zig");
 const keymaps = @import("keymaps");
 const image = @import("image.zig");
-const lua = @import("lua.zig");
 
 const Allocator = std.mem.Allocator;
 
-const ready_marker = "classic desktop ready!";
+/// Console message indicating that the boot application has started.
+pub const ready_marker = "main: start application successfully loaded!";
 const panic_marker = "panic:";
 const poll_ms = 20;
 const mouse_interval_ms = 16;
@@ -28,13 +27,6 @@ pub fn Runner(comptime Backend: type) type {
         allocator: Allocator,
         output: image.Output,
         timeouts: Timeouts,
-        script_dir: []const u8 = ".",
-        lua_vm: lua.VM = .{},
-
-        // Set when an error needs to be attributed to a statement or pattern.
-        location: ?dsl.Location = null,
-        console_pattern: ?[]const u8 = null,
-
         keymap: []const u8 = "de",
 
         // Waits consume matches. Assertions always search from the last barrier.
@@ -42,6 +34,7 @@ pub fn Runner(comptime Backend: type) type {
         assertion_cursor: u64 = 0,
 
         next_health: i64 = std.math.minInt(i64),
+        panicked: bool = false,
         panic_match: Matcher = .{
             .needle = panic_marker,
             .prefix = &panic_prefix,
@@ -56,72 +49,40 @@ pub fn Runner(comptime Backend: type) type {
             break :blk values;
         };
 
-        pub fn run(self: *Self, statements: []const dsl.Statement, boot_deadline: i64) !void {
-            _ = try self.wait_for_console(ready_marker, 0, boot_deadline, error.BootTimeout);
+        /// Waits for the boot application's readiness message.
+        pub fn wait_for_boot(self: *Self, deadline: i64) !void {
+            _ = try self.wait_for_console(ready_marker, 0, deadline, error.BootTimeout);
+        }
 
-            // Setup and startup have their own deadline. Script time starts here.
-            const deadline = self.backend.now() +| self.timeouts.script.milliseconds();
-            try self.execute(statements, deadline);
+        /// Returns the backend's monotonic clock in milliseconds.
+        pub fn now(self: *Self) i64 {
+            return self.backend.now();
+        }
+
+        /// Checks the deadline and guest state before running a script operation.
+        pub fn check_script(self: *Self, deadline: i64) !void {
             try self.pulse(deadline, error.ScriptTimeout);
         }
 
+        /// Reports a panic even if a Lua protected call caught the original error.
         pub fn check_console(self: *Self) !void {
-            const panic_end = try self.panic_match.scan(self.backend);
-            if (panic_end != null) {
+            if (!self.panicked) {
+                self.panicked = (try self.panic_match.scan(self.backend)) != null;
+            }
+            if (self.panicked)
                 return error.KernelPanic;
-            }
         }
 
-        fn execute(self: *Self, statements: []const dsl.Statement, deadline: i64) anyerror!void {
-            for (statements) |statement| {
-                self.location = statement.location;
-                self.console_pattern = null;
-
-                try self.pulse(deadline, error.ScriptTimeout);
-                try self.execute_action(statement.action, deadline);
-            }
+        /// Waits for the given duration while continuing to monitor the guest.
+        pub fn delay(self: *Self, milliseconds: u32, deadline: i64) !void {
+            try self.delay_until(self.now() +| milliseconds, deadline);
         }
 
-        fn execute_action(self: *Self, action: dsl.Action, deadline: i64) !void {
-            switch (action) {
-                .delay => |delay| try self.delay_until(self.backend.now() +| delay.milliseconds(), deadline),
-                .wait_console => |needle| try self.wait_from_cursor(needle, deadline),
-                .assert_console => |needle| try self.assert_console(needle),
-                .barrier => self.assertion_cursor = try self.backend.console_size(),
+        /// Waits for a nonempty console substring and consumes the match.
+        pub fn wait_from_cursor(self: *Self, needle: []const u8, script_deadline: i64) !void {
+            if (needle.len == 0)
+                return error.EmptyConsolePattern;
 
-                .repeat => |repeat| {
-                    if (repeat.body.len == 0) {
-                        return;
-                    }
-
-                    for (0..repeat.count) |_| {
-                        try self.execute(repeat.body, deadline);
-                    }
-                },
-
-                .move => |movement| try self.move(movement.delta, movement.duration.milliseconds(), deadline),
-                .button => |button| try self.backend.button(button.button, button.down, deadline),
-                .scroll => |delta| try self.scroll(delta, deadline),
-                .keymap => |name| {
-                    if (keymaps.get(name) == null) {
-                        return error.UnknownKeymap;
-                    }
-
-                    self.keymap = name;
-                },
-                .type_text => |inputs| try self.type_inputs(inputs, deadline),
-                .lua_load, .lua_call => try self.lua_vm.execute(self.output.io, self.allocator, self.script_dir, action, deadline),
-
-                .screenshot => |path| {
-                    const capture = try self.backend.capture(self.allocator, deadline);
-                    defer capture.deinit(self.allocator);
-
-                    try self.output.write(path, capture.frame);
-                },
-            }
-        }
-
-        fn wait_from_cursor(self: *Self, needle: []const u8, script_deadline: i64) !void {
             const wait_deadline = self.backend.now() +| self.timeouts.console_wait.milliseconds();
             const timeout = if (script_deadline <= wait_deadline)
                 error.ScriptTimeout
@@ -136,8 +97,10 @@ pub fn Runner(comptime Backend: type) type {
             );
         }
 
-        fn assert_console(self: *Self, needle: []const u8) !void {
-            self.console_pattern = needle;
+        /// Checks the console output visible since the last barrier.
+        pub fn assert_console(self: *Self, needle: []const u8) !void {
+            if (needle.len == 0)
+                return error.EmptyConsolePattern;
 
             const prefix = try self.allocator.alloc(usize, needle.len);
             defer self.allocator.free(prefix);
@@ -176,8 +139,6 @@ pub fn Runner(comptime Backend: type) type {
             deadline: i64,
             timeout: anyerror,
         ) !u64 {
-            self.console_pattern = needle;
-
             const prefix = try self.allocator.alloc(usize, needle.len);
             defer self.allocator.free(prefix);
             make_prefix(needle, prefix);
@@ -200,23 +161,59 @@ pub fn Runner(comptime Backend: type) type {
             }
         }
 
+        /// Advances the console assertion cursor past the currently visible output.
+        pub fn barrier(self: *Self) !void {
+            self.assertion_cursor = try self.backend.console_size();
+        }
+
+        /// Selects the keyboard layout used to translate text input.
+        pub fn set_keymap(self: *Self, name: []const u8) !void {
+            self.keymap = keymaps.canonical_name(name) orelse return error.UnknownKeymap;
+        }
+
+        /// Changes the state of a mouse button.
+        pub fn button(self: *Self, name: input.Button, down: bool, deadline: i64) !void {
+            try self.backend.button(name, down, deadline);
+        }
+
+        /// Saves a guest frame to a relative path in the run's artifact directory.
+        pub fn capture_screen(self: *Self, path: []const u8, deadline: i64) !void {
+            try image.validate_path(path);
+            const format = try image.Format.from_path(path);
+            const capture = try self.backend.capture(self.allocator, deadline);
+            defer capture.deinit(self.allocator);
+
+            try self.output.write(path, format, capture.frame);
+        }
+
+        /// Returns the first match in the current frame or fails the assertion.
+        pub fn assert_screen_contains(self: *Self, script_dir: []const u8, path: []const u8, deadline: i64) !image.Position {
+            const reference = try image.read_reference(self.allocator, self.output.io, script_dir, path);
+            defer reference.deinit(self.allocator);
+            const capture = try self.backend.capture(self.allocator, deadline);
+            defer capture.deinit(self.allocator);
+
+            return capture.frame.find(reference.frame) orelse error.ScreenAssertionFailed;
+        }
+
         fn delay_until(self: *Self, end: i64, deadline: i64) !void {
             while (true) {
                 try self.pulse(deadline, error.ScriptTimeout);
 
-                const now = self.backend.now();
-                if (now >= end) {
+                const current_time = self.backend.now();
+                if (current_time >= end) {
                     return;
                 }
 
-                const remaining = @min(end, deadline) - now;
+                const remaining = @min(end, deadline) - current_time;
                 try self.backend.sleep(@min(poll_ms, @max(1, remaining)));
             }
         }
 
-        fn move(self: *Self, delta: dsl.Delta, ms: i64, deadline: i64) !void {
+        /// Moves the guest pointer by the requested relative distance over time.
+        pub fn move(self: *Self, delta: input.Delta, ms: u32, deadline: i64) !void {
             const start = self.backend.now();
-            var previous: dsl.Delta = .{ .x = 0, .y = 0 };
+            var previous: input.Delta = .{ .x = 0, .y = 0 };
             var elapsed: i64 = 0;
 
             while (true) {
@@ -225,7 +222,7 @@ pub fn Runner(comptime Backend: type) type {
 
                 // Interpolate the total distance so that rounding individual
                 // steps cannot change the final displacement.
-                const current: dsl.Delta = if (ms == 0)
+                const current: input.Delta = if (ms == 0)
                     delta
                 else
                     .{
@@ -262,7 +259,8 @@ pub fn Runner(comptime Backend: type) type {
             }
         }
 
-        fn scroll(self: *Self, delta: dsl.Delta, deadline: i64) !void {
+        /// Sends horizontal and vertical wheel steps to the guest.
+        pub fn scroll(self: *Self, delta: input.Delta, deadline: i64) !void {
             var remaining = delta;
 
             while (remaining.x != 0 or remaining.y != 0) {
@@ -280,13 +278,14 @@ pub fn Runner(comptime Backend: type) type {
             }
         }
 
-        fn type_inputs(self: *Self, inputs: []const dsl.TypeInput, deadline: i64) !void {
+        /// Translates and validates the complete input sequence before sending any key events.
+        pub fn type_inputs(self: *Self, inputs: []const input.Type_Input, deadline: i64) !void {
             const map = keymaps.get(self.keymap).?;
             var strokes: std.ArrayList(KeyStroke) = .empty;
             defer strokes.deinit(self.allocator);
 
-            for (inputs) |input| {
-                switch (input) {
+            for (inputs) |item| {
+                switch (item) {
                     .text => |text| {
                         const translated = try keymaps.translate(map, text, self.allocator);
                         defer self.allocator.free(translated);
@@ -298,10 +297,7 @@ pub fn Runner(comptime Backend: type) type {
                             });
                         }
                     },
-                    .key => |name| {
-                        const usage = try resolve_key(name);
-                        try strokes.append(self.allocator, .{ .key = usage });
-                    },
+                    .key => |usage| try strokes.append(self.allocator, .{ .key = usage }),
                 }
             }
 

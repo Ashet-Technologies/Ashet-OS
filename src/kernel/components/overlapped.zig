@@ -58,32 +58,26 @@ const AsyncHandler = struct {
         std.debug.assert(fun_info.attrs.varargs == false);
         std.debug.assert(fun_info.is_generic == false);
 
-        const Wrap = switch (fun_info.param_types.len) {
-            1 => struct {
-                const call = func;
-            },
+        const Wrap = struct {
+            fn call(_call: *AsyncCall) void {
+                switch (fun_info.param_types.len) {
+                    1 => return func(_call),
+                    2 => {
+                        const Inputs = fun_info.param_types[1].?;
+                        const Generic = Inputs.Overlapped;
+                        comptime std.debug.assert(@typeInfo(Inputs) == .@"struct");
 
-            2 => struct {
-                const Inputs = fun_info.param_types[1].?;
-                const Generic = Inputs.Overlapped;
-                comptime {
-                    std.debug.assert(@typeInfo(Inputs) == .@"struct");
+                        const original: fn (*AsyncCall, Inputs) void = func;
+
+                        const generic = _call.arc.cast(Generic);
+                        return original(_call, generic.inputs);
+                    },
+                    else => @compileError("invalid arguments"),
                 }
-
-                const original: fn (*AsyncCall, Inputs) void = func;
-
-                fn call(_call: *AsyncCall) void {
-                    const generic = _call.arc.cast(Generic);
-                    return original(_call, generic.inputs);
-                }
-            },
-
-            else => @compileError("invalid arguments"),
+            }
         };
 
-        return AsyncHandler{
-            .call = &Wrap.call,
-        };
+        return AsyncHandler{ .call = &Wrap.call };
     }
 };
 
@@ -142,6 +136,8 @@ const async_call_handlers = std.EnumArray(ashet.abi.overlapped.ARC.Type, AsyncHa
     .draw_render = AsyncHandler.wrap(ashet.graphics.render_async),
 
     .video_wait_for_v_blank = AsyncHandler.wrap(ashet.video.wait_for_vblank_async),
+    .video_write_pixels = AsyncHandler.wrap(ashet.video.write_pixels_async),
+    .video_present = AsyncHandler.wrap(ashet.video.present_async),
 
     .io_serial_configure = AsyncHandler.todo("io_serial_configure"),
     .io_serial_control = AsyncHandler.todo("io_serial_control"),
@@ -153,21 +149,38 @@ const async_call_handlers = std.EnumArray(ashet.abi.overlapped.ARC.Type, AsyncHa
     .io_i2c_execute = AsyncHandler.wrap(ashet.io.i2c.execute_async),
 });
 
-/// Schedules a new overlapped event from the given thread and context.
-pub fn schedule(resource_owner: *ashet.multi_tasking.Process, context: *Context, event: *ARC) error{ SystemResources, AlreadyScheduled }!void {
+/// Schedules a new overlapped event from the given thread and context,
+/// but does not invoke the handler.
+///
+/// Returns the created async call.
+pub fn schedule_without_forward(resource_owner: *ashet.multi_tasking.Process, context: *Context, event: *ARC, continuation: ?Continuation) error{ SystemResources, AlreadyScheduled }!*AsyncCall {
+    if (context.get_call_object(event) != null) {
+        // when we're already in a queue, we cannot schedule the same ARC again:
+        return error.AlreadyScheduled;
+    }
+
     const call = try AsyncCall.create(
         context,
         event,
         resource_owner,
         ashet.scheduler.Thread.current().?,
+        continuation,
     );
-    errdefer call.destroy();
+    errdefer @compileError("This function must not return an error past this point.");
 
     logger.debug("dispatching {t} from {f}", .{ event.type, resource_owner });
 
     context.in_flight.append(&call.owner_link);
 
+    return call;
+}
+
+/// Schedules a new overlapped event from the given thread and context.
+pub fn schedule(resource_owner: *ashet.multi_tasking.Process, context: *Context, event: *ARC, continuation: ?Continuation) error{ SystemResources, AlreadyScheduled }!void {
     const handler = async_call_handlers.get(event.type);
+
+    const call = try schedule_without_forward(resource_owner, context, event, continuation);
+
     handler.call(call);
 }
 
@@ -390,6 +403,34 @@ pub fn destroy(context: *Context) void {
     _ = context;
 }
 
+/// A continuation for an AsyncCall.
+pub const Continuation = struct {
+    const Fn = fn (ctx: ?*anyopaque, call: *AsyncCall) void;
+
+    pub const discard_result: Continuation = .{ .ctx = null, .invoke_fn = discard_fn };
+
+    invoke_fn: *const Fn,
+    ctx: ?*anyopaque,
+
+    pub fn init(comptime T: type, comptime f: fn (T, *AsyncCall) void, ctx: T) Continuation {
+        const Wrap = struct {
+            fn call(ct: ?*anyopaque, cl: *AsyncCall) void {
+                return f(@ptrCast(@alignCast(ct)), cl);
+            }
+        };
+        return .{ .invoke_fn = Wrap.call, .ctx = ctx };
+    }
+
+    pub fn invoke(c: Continuation, call: *AsyncCall) void {
+        c.invoke_fn(c.ctx, call);
+    }
+
+    fn discard_fn(ctx: ?*anyopaque, call: *AsyncCall) void {
+        _ = ctx;
+        _ = call;
+    }
+};
+
 /// Kernel management object for an asynchronous system call.
 ///
 /// This management object is created with `schedule_and_await` and is returned
@@ -429,6 +470,12 @@ pub const AsyncCall = struct {
     /// from `arc` to cancel the operation quickly.
     cancel_context: ?*anyopaque = null,
 
+    /// If a continuation is set on an async call, the call is not put
+    /// into the completion queue of the Context, but instead an internal
+    /// function is called to chain another operation to an asynchronous
+    /// call.
+    continuation: ?Continuation,
+
     // /// Returns the thread that scheduled the ARC.
     // pub fn get_thread(ac: *AsyncCall) *ashet.scheduler.Thread {
     //     return ac.thread;
@@ -467,14 +514,22 @@ pub const AsyncCall = struct {
         std.debug.assert(ac.work_link.next == null);
 
         std.debug.assert(node_in_queue(ac.context.in_flight, &ac.owner_link));
-        defer std.debug.assert(node_in_queue(ac.context.completed, &ac.owner_link));
 
         ac.context.in_flight.remove(&ac.owner_link);
+
+        if (ac.continuation) |cont| {
+            // An awaiter node can only be produced through a userland
+            // or internal call to `await_completion_of`. Continuations
+            // never have this.
+            std.debug.assert(ac.awaiter_node == null);
+            return cont.invoke(ac);
+        }
+
+        defer std.debug.assert(node_in_queue(ac.context.completed, &ac.owner_link));
         ac.context.completed.append(&ac.owner_link);
 
         // When we finish an event, we have to ensure potential awaiters are woken up and resume
         // the processing:
-
         if (ac.awaiter_node) |awaiter_node| {
             // we're explicitly awaited by a certain thread.
             awaiter_node.data.resume_thread.@"resume"();
@@ -495,6 +550,7 @@ pub const AsyncCall = struct {
         arc: *ARC,
         resource_owner: *ashet.multi_tasking.Process,
         scheduling_thread: *ashet.scheduler.Thread,
+        continuation: ?Continuation,
     ) error{SystemResources}!*AsyncCall {
         const item = ashet.memory.type_pool(AsyncCall).alloc() catch return error.SystemResources;
         item.* = AsyncCall{
@@ -502,6 +558,7 @@ pub const AsyncCall = struct {
             .arc = arc,
             .resource_owner = resource_owner,
             .scheduling_thread = scheduling_thread,
+            .continuation = continuation,
         };
         return item;
     }
@@ -556,6 +613,8 @@ pub const Context = struct {
 
     pub const QueueName = enum { in_flight, completed };
 
+    /// Returns the AsyncCall and the current queue associated with `arc`,
+    /// if any.
     pub fn get_call_object(ctx: Context, arc: *ARC) ?struct { *AsyncCall, QueueName } {
         // Search the completion queue first, as we're interested primarily in those.
         {
