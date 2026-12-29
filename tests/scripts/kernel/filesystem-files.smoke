@@ -1,0 +1,6 @@
+# This file was generated with AI
+
+wait "remote-rpc listening on COM2"
+lua-load ./assert-syscall-error.lua
+lua-load ./filesystem-files.lua
+lua-call check_file_reads

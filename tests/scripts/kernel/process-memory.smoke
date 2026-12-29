@@ -1,0 +1,5 @@
+# This file was generated with AI
+
+wait "remote-rpc listening on COM2"
+lua-load ./process-memory.lua
+lua-call check_process_memory
