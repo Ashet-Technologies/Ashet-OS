@@ -209,14 +209,13 @@ fn Test_API(comptime Host: type) type {
                     const vm = get_vm(state);
                     const host: *Host = @ptrCast(@alignCast(vm.host orelse
                         return lua.luaL_error(state, "test script is no longer running")));
-                    invoke(operation, state, host, vm.deadline_ms) catch |err|
-                        return raise(state, operation, err);
-                    return 0;
+                    return invoke(operation, state, host, vm.deadline_ms) catch |err|
+                        raise(state, operation, err);
                 }
             };
         }
 
-        fn invoke(comptime operation: Operation, state: State, host: *Host, deadline: i64) !void {
+        fn invoke(comptime operation: Operation, state: State, host: *Host, deadline: i64) !c_int {
             try host.check_script(deadline);
             const count = lua.lua_gettop(state);
             switch (operation) {
@@ -251,7 +250,10 @@ fn Test_API(comptime Host: type) type {
                 },
                 .@"test.assert.screen.contains" => {
                     try expect_arguments(count, 1);
-                    try host.assert_screen_contains(get_vm(state).script_dir, try value.read_string(state, 1), deadline);
+                    const match = try host.assert_screen_contains(get_vm(state).script_dir, try value.read_string(state, 1), deadline);
+                    value.push(state, match.x);
+                    value.push(state, match.y);
+                    return 2;
                 },
                 .@"test.input.type" => {
                     if (count == 0)
@@ -296,6 +298,7 @@ fn Test_API(comptime Host: type) type {
                     try host.button(button, pressed == .down, deadline);
                 },
             }
+            return 0;
         }
     };
 }

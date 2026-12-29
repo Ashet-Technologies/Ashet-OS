@@ -76,11 +76,19 @@ helpers. The runner leaves the process working directory as it was.
 | `test.keymap "de"`                               | Select the runner's text map for the guest layout. Supported maps are `de` and `pl`.   |
 | `test.input.type("foo", ashet.KeyUsageCode.tab)` | Type literal text and tap physical keys in argument order.                             |
 | `test.screen.capture "foo.abm"`                  | Save an opaque ABM or GIF screenshot inside the run directory.                         |
-| `test.assert.screen.contains "example.gif"`      | Check the current screen for an exact image match at any position.                     |
+| `test.assert.screen.contains "example.gif"`      | Return the first exact match's top-left coordinates or fail the assertion.             |
 
 The file extension selects the capture format (`.abm` or `.gif`). Screen
 assertions read reference files relative to the entry script. They check one
 frame immediately. Use `test.wait` first if the guest needs time to draw.
+
+```lua
+local x, y = test.assert.screen.contains "example.gif"
+```
+
+The search scans each row from left to right, starting at the top. The
+returned coordinates are absolute pixel positions measured from the screen's
+top-left corner `(0, 0)`. Mouse movement commands take relative offsets.
 
 References can be opaque ABMs produced by the runner or single-image, opaque
 GIFs whose color tables contain only Ashet colors. Palette order and size can

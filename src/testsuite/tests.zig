@@ -608,13 +608,15 @@ test "Lua captures and checks both formats relative to the correct directories" 
     }
     try temp.dir.writeFile(testing.io, .{ .sub_path = "references/invalid.gif", .data = "bad header" });
     try temp.dir.writeFile(testing.io, .{ .sub_path = "references/invalid.abm", .data = "bad header" });
-    fake.screen = .{ .width = 3, .height = 3, .pixels = &.{ 1, 2, 3, 4, 0, 7, 5, 63, 255 } };
+    fake.screen = .{ .width = 4, .height = 3, .pixels = &.{ 1, 2, 3, 4, 5, 6, 0, 7, 8, 9, 63, 255 } };
     {
         var vm: lua.VM = .{};
         defer vm.deinit();
         try run_test_script(&vm,
-            \\test.assert.screen.contains "pattern.gif"
-            \\test.assert.screen.contains "pattern.abm"
+            \\local x, y = test.assert.screen.contains "pattern.gif"
+            \\assert(x == 2 and y == 1)
+            \\local ax, ay = test.assert.screen.contains "pattern.abm"
+            \\assert(ax == x and ay == y)
             \\local function check_error(path, reason)
             \\    local ok, err = pcall(test.assert.screen.contains, path)
             \\    assert(not ok and err:find(reason, 1, true) and err:find(path, 1, true))
@@ -627,7 +629,7 @@ test "Lua captures and checks both formats relative to the correct directories" 
     }
     try testing.expectEqual(4, fake.captures);
 
-    fake.screen.pixels = &.{ 1, 2, 3, 4, 0, 7, 5, 63, 254 };
+    fake.screen.pixels = &.{ 1, 2, 3, 4, 5, 6, 0, 7, 8, 9, 63, 254 };
     var vm: lua.VM = .{};
     defer vm.deinit();
     try testing.expectError(error.LuaError, run_test_script(&vm,
@@ -644,16 +646,20 @@ test "screen matches exact rectangles at every edge without wrapping or skipping
         6,  7,  8,  9,
         10, 11, 12, 13,
     } };
-    try testing.expect(frame.contains(frame));
-    try testing.expect(frame.contains(.{ .width = 1, .height = 1, .pixels = &.{13} }));
-    try testing.expect(frame.contains(.{ .width = 2, .height = 2, .pixels = &.{ 0, 0, 2, 3 } }));
-    try testing.expect(frame.contains(.{ .width = 2, .height = 2, .pixels = &.{ 0, 0, 3, 4 } }));
-    try testing.expect(frame.contains(.{ .width = 2, .height = 2, .pixels = &.{ 3, 4, 7, 8 } }));
-    try testing.expect(frame.contains(.{ .width = 2, .height = 2, .pixels = &.{ 8, 9, 12, 13 } }));
-    try testing.expect(!frame.contains(.{ .width = 2, .height = 1, .pixels = &.{ 5, 6 } }));
-    try testing.expect(!frame.contains(.{ .width = 2, .height = 2, .pixels = &.{ 8, 9, 12, 14 } }));
-    try testing.expect(!frame.contains(.{ .width = 5, .height = 1, .pixels = &.{ 0, 0, 0, 1, 2 } }));
-    try testing.expect(!frame.contains(.{ .width = 1, .height = 5, .pixels = &.{ 0, 2, 6, 10, 0 } }));
+    const Position = image.Position;
+    try testing.expectEqual(Position{ .x = 0, .y = 0 }, frame.find(frame));
+    try testing.expectEqual(Position{ .x = 3, .y = 3 }, frame.find(.{ .width = 1, .height = 1, .pixels = &.{13} }));
+    try testing.expectEqual(Position{ .x = 0, .y = 0 }, frame.find(.{ .width = 2, .height = 2, .pixels = &.{ 0, 0, 2, 3 } }));
+    try testing.expectEqual(Position{ .x = 1, .y = 0 }, frame.find(.{ .width = 2, .height = 2, .pixels = &.{ 0, 0, 3, 4 } }));
+    try testing.expectEqual(Position{ .x = 1, .y = 1 }, frame.find(.{ .width = 2, .height = 2, .pixels = &.{ 3, 4, 7, 8 } }));
+    try testing.expectEqual(Position{ .x = 2, .y = 2 }, frame.find(.{ .width = 2, .height = 2, .pixels = &.{ 8, 9, 12, 13 } }));
+    try testing.expectEqual(null, frame.find(.{ .width = 2, .height = 1, .pixels = &.{ 5, 6 } }));
+    try testing.expectEqual(null, frame.find(.{ .width = 2, .height = 2, .pixels = &.{ 8, 9, 12, 14 } }));
+    try testing.expectEqual(null, frame.find(.{ .width = 5, .height = 1, .pixels = &.{ 0, 0, 0, 1, 2 } }));
+    try testing.expectEqual(null, frame.find(.{ .width = 1, .height = 5, .pixels = &.{ 0, 2, 6, 10, 0 } }));
+
+    const repeated: image.Ashet = .{ .width = 4, .height = 2, .pixels = &.{ 0, 1, 1, 0, 1, 0, 0, 0 } };
+    try testing.expectEqual(Position{ .x = 1, .y = 0 }, repeated.find(.{ .width = 1, .height = 1, .pixels = &.{1} }));
 }
 
 test "barrier, startup, console, and script deadlines give distinct failures" {

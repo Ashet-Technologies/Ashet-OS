@@ -186,15 +186,14 @@ pub fn Runner(comptime Backend: type) type {
             try self.output.write(path, format, capture.frame);
         }
 
-        /// Checks a single current frame for the complete reference image.
-        pub fn assert_screen_contains(self: *Self, script_dir: []const u8, path: []const u8, deadline: i64) !void {
+        /// Returns the first match in the current frame or fails the assertion.
+        pub fn assert_screen_contains(self: *Self, script_dir: []const u8, path: []const u8, deadline: i64) !image.Position {
             const reference = try image.read_reference(self.allocator, self.output.io, script_dir, path);
             defer reference.deinit(self.allocator);
             const capture = try self.backend.capture(self.allocator, deadline);
             defer capture.deinit(self.allocator);
 
-            if (!capture.frame.contains(reference.frame))
-                return error.ScreenAssertionFailed;
+            return capture.frame.find(reference.frame) orelse error.ScreenAssertionFailed;
         }
 
         fn delay_until(self: *Self, end: i64, deadline: i64) !void {

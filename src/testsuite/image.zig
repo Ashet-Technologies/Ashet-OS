@@ -81,16 +81,22 @@ pub fn read_reference(allocator: std.mem.Allocator, io: std.Io, script_dir: []co
     }
 }
 
+/// A zero-based pixel position relative to the top-left corner of an image.
+pub const Position = struct {
+    x: u16,
+    y: u16,
+};
+
 /// A nonempty, densely packed image of Ashet palette indices.
 pub const Ashet = struct {
     width: u16,
     height: u16,
     pixels: []const u8,
 
-    /// Checks every possible placement without crossing scanline boundaries.
-    pub fn contains(self: Ashet, needle: Ashet) bool {
+    /// Returns the top-left position of the first exact match in row-major order.
+    pub fn find(self: Ashet, needle: Ashet) ?Position {
         if (needle.width > self.width or needle.height > self.height)
-            return false;
+            return null;
 
         const stride: usize = self.width;
         const width: usize = needle.width;
@@ -104,12 +110,12 @@ pub const Ashet = struct {
                     if (!std.mem.eql(u8, actual, expected))
                         break;
                 } else {
-                    return true;
+                    return .{ .x = @intCast(x), .y = @intCast(y) };
                 }
                 start = x + 1;
             }
         }
-        return false;
+        return null;
     }
 
     fn write(self: Ashet, format: Format, writer: *std.Io.Writer) !void {

@@ -31,7 +31,10 @@ function test.keymap(name) end
 function test.screen.capture(path) end
 
 ---Checks for an exact match anywhere on screen using an opaque .abm or .gif relative to the entry script.
+---Searches left to right, then top to bottom. Fails if the image is absent.
 ---@param path string
+---@return integer x Zero-based left edge of the first match.
+---@return integer y Zero-based top edge of the first match.
 function test.assert.screen.contains(path) end
 
 ---Types literal strings and taps physical keys in argument order.
